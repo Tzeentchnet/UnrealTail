@@ -1,0 +1,317 @@
+#include "TailfinCommon.ush"
+
+SCREEN_PASS_TEXTURE_VIEWPORT(SceneColorViewport)
+FScreenTransform ViewportUVToSceneBufferUV;
+
+Texture2D<float4> SceneColorTexture;
+Texture2D<float4> ResolvedCloudTexture;
+
+float Hash11(float P)
+{
+	P = frac(P * 0.1031f);
+	P *= P + 33.33f;
+	P *= P + P;
+	return frac(P);
+}
+
+float3 ApplyWindscreenRain(float3 BaseRgb, float2 UvCoord, float SceneDist, float3 RdW)
+{
+	float3 Result = BaseRgb;
+	if (uCockpitRainStrength > 0.01f && uWetness > 0.005f)
+	{
+		float3 DirL = normalize(float3(
+			dot(uCockpitRightTF, RdW),
+			dot(uCockpitUpTF, RdW),
+			dot(uCockpitBackTF, RdW)));
+		float HorizLen = max(length(float2(DirL.x, DirL.z)), 0.0001f);
+		float2 G = float2(atan2(DirL.x, -DirL.z), atan2(DirL.y, HorizLen));
+
+		float GlassDistMask = smoothstep(1.6f, 2.4f, SceneDist);
+		float AzimuthMask = 1.0f - smoothstep(1.0f, 1.13f, abs(G.x));
+		float BottomMask = smoothstep(-0.3f, -0.24f, G.y);
+		float TopMask = 1.0f - smoothstep(0.62f, 0.72f, G.y);
+		float GlassMask = GlassDistMask * AzimuthMask * BottomMask * TopMask;
+
+		if (GlassMask > 0.004f)
+		{
+			const float CELL_RAD = 0.026f;
+			const float MIST_CELL_RAD = 0.0072f;
+
+			float2 Flow = normalize(float2(G.x * 0.64f, 1.0f));
+			float2 Perp = float2(Flow.y, -Flow.x);
+			float TravelDist = lerp(0.016f, 0.043f, uAircraftSpeedNorm);
+
+			float BeadCov = 0.0f;
+			float BeadHgt = 0.0f;
+			float BeadDoverR = 1.0f;
+			float3 BeadNorm = float3(0.0f, 0.0f, 1.0f);
+			float WetTrail = 0.0f;
+			float SplashRing = 0.0f;
+
+			float2 BaseCell = floor(G / CELL_RAD);
+			float OccupancyCutoff = lerp(0.81f, 0.18f, saturate(uCockpitRainStrength));
+
+			[unroll]
+			for (int oy = -2; oy <= 0; ++oy)
+			{
+				[unroll]
+				for (int ox = -1; ox <= 1; ++ox)
+				{
+					float2 Cell = BaseCell + float2(float(ox), float(oy));
+					float2 CellKey = Cell + float2(512.0f, 512.0f);
+					float H1 = Hash11(CellKey.x * 127.1f + CellKey.y * 311.7f);
+					float H2 = Hash11(CellKey.x * 269.5f + CellKey.y * 183.3f);
+					float H3 = Hash11(CellKey.x * 419.2f + CellKey.y * 371.9f);
+					float H4 = Hash11(CellKey.x * 93.7f + CellKey.y * 527.1f);
+
+					float CycleClock = uFlowTime * (0.73f + H1) + H2;
+					float Phase = frac(CycleClock);
+					float CycleId = floor(CycleClock);
+
+					float Seed = CellKey.x * 127.1f + CellKey.y * 311.7f + CycleId * 17.31f;
+					float Jx = Hash11(Seed + 1.7f);
+					float Jy = Hash11(Seed + 5.3f);
+					float Hr = Hash11(Seed + 9.1f);
+					float HOcc = Hash11(Seed + 13.7f);
+					float CellActive = smoothstep(OccupancyCutoff, OccupancyCutoff + 0.08f, HOcc);
+
+					float2 C0 = (Cell + float2(lerp(0.05f, 0.95f, Jx), lerp(0.2f, 0.9f, Jy))) * CELL_RAD;
+					float RBase = lerp(0.00086f, 0.0041f, Hr * Hr);
+
+					float ImpactT = saturate(Phase / 0.04f);
+					float RGrow = RBase * (smoothstep(0.0f, 1.0f, ImpactT) * 0.75f + 0.25f);
+
+					float WobbleAmp = smoothstep(0.04f, 0.12f, Phase) * 0.00048f;
+					float2 Wobble = float2(sin(uElapsed * 21.0f + H3 * 31.4f), cos(uElapsed * 17.0f + H4 * 29.1f)) * WobbleAmp;
+
+					float SlideT = saturate((Phase - 0.09f) / 0.91f);
+					float SlideSq = SlideT * SlideT;
+					float2 CellFlow = normalize(float2(C0.x * 0.64f, 1.0f));
+					float2 CellPerp = float2(CellFlow.y, -CellFlow.x);
+					float SlideDist = TravelDist * SlideSq;
+					float2 C = C0 + Wobble * (1.0f - SlideT * 0.65f) + CellFlow * SlideDist;
+
+					float FadeOut = 1.0f - smoothstep(0.85f, 1.0f, Phase);
+					float R = RGrow * lerp(0.45f, 1.0f, FadeOut);
+
+					float2 Delta = G - C;
+					float Along = dot(Delta, CellFlow);
+					float Across = dot(Delta, CellPerp);
+					float Tail = smoothstep(0.0f, 0.002f, -Along);
+					float Stretch = 1.0f + SlideT * (Tail * 3.9f + 1.34f);
+					float D = length(float2(Across, Along / Stretch));
+					float DOverR = saturate(D / max(R, 0.0001f));
+					float Cov = (1.0f - smoothstep(0.48f, 1.0f, DOverR)) * CellActive * FadeOut * uWetness;
+
+					if (Cov > BeadCov)
+					{
+						float Hgt = sqrt(max(0.0f, 1.0f - DOverR * DOverR));
+						BeadCov = Cov;
+						BeadHgt = Hgt;
+						BeadDoverR = DOverR;
+						BeadNorm = normalize(float3((CellPerp * Across + CellFlow * (Along / Stretch)) / max(R, 0.0001f), Hgt + 0.001f));
+					}
+
+					float ActiveImpactGate = smoothstep(0.05f, 0.2f, uRainImpactRate);
+					float InSplash = 1.0f - smoothstep(0.03f, 0.045f, Phase);
+					float SplashR = RBase * lerp(0.65f, 1.9f, ImpactT);
+					float RingDist = abs(length(G - C0) - SplashR);
+					float Ring = (1.0f - smoothstep(0.0002f, 0.00075f, RingDist)) * InSplash * CellActive * ActiveImpactGate;
+					SplashRing = max(SplashRing, Ring);
+
+					float2 FromStart = G - C0;
+					float Proj = dot(FromStart, CellFlow);
+					float PerpDist = abs(dot(FromStart, CellPerp));
+					float TrailRatio = saturate(Proj / max(SlideDist, 0.0005f));
+					float TrailHalfW = RBase * 0.65f * lerp(0.37f, 0.88f, TrailRatio) + 0.00024f;
+					float TrailInside = smoothstep(0.0f, 0.0018f, Proj)
+						* smoothstep(0.0f, 0.0018f, SlideDist - Proj)
+						* smoothstep(0.0006f, 0.002f, SlideDist);
+					float TrailCross = 1.0f - smoothstep(TrailHalfW * 0.3f, TrailHalfW, PerpDist);
+					float Wake = TrailCross * TrailInside * CellActive * FadeOut * uWetness;
+					WetTrail = max(WetTrail, Wake);
+				}
+			}
+
+			float FlowCoord = G.y;
+			float PerpCoord = G.x * exp(G.y * -0.64f);
+			float4 Feed = Detail3DTexture.SampleLevel(TailfinLinearRepeatSampler, float3(PerpCoord * 0.94f, FlowCoord * 0.41f - uFlowTime * 0.094f, 0.34f), 0.0f);
+			float4 Bend = Detail3DTexture.SampleLevel(TailfinLinearRepeatSampler, float3(PerpCoord * 1.7f, FlowCoord * 0.45f, 0.34f), 0.0f);
+			float Meander = PerpCoord + (Bend.r - 0.5f) * 0.0065f;
+			float4 RivNoise = Detail3DTexture.SampleLevel(TailfinLinearRepeatSampler, float3(Meander * 8.6f, (FlowCoord - uFlowTime * 0.63f) * 0.33f, 0.34f), 0.0f);
+			float Runoff = smoothstep(0.36f, 0.69f, Feed.r * 0.8f + Feed.b * 0.2f);
+			float RivMask = smoothstep(0.58f, 0.81f, RivNoise.r) * uWetness * Runoff * 0.78f;
+
+			float2 MistCoord = G / MIST_CELL_RAD;
+			float2 MCell = floor(MistCoord);
+			float2 MFrac = frac(MistCoord);
+			float2 MCellKey = MCell + float2(1024.0f, 1024.0f);
+			float MH1 = Hash11(MCellKey.x * 157.3f + MCellKey.y * 419.1f);
+			float MH2 = Hash11(MCellKey.x * 311.9f + MCellKey.y * 97.7f);
+			float MH3 = Hash11(MCellKey.x * 521.3f + MCellKey.y * 233.5f);
+			float MActive = smoothstep(0.6f, 0.75f, MH3 + (Feed.r - 0.5f) * 0.53f);
+			float2 MCenter = float2(lerp(0.22f, 0.78f, MH1), lerp(0.22f, 0.78f, MH2));
+			float2 MDelta = (MFrac - MCenter) * MIST_CELL_RAD;
+			float MR = 0.0009f * lerp(0.78f, 1.22f, MH1);
+			float MDoverR = saturate(length(float2(dot(MDelta, Flow) * 0.6f, dot(MDelta, Perp))) / MR);
+			float MCov = (1.0f - smoothstep(0.76f, 1.0f, MDoverR)) * MActive * uWetness;
+
+			if (MCov * 0.52f > BeadCov)
+			{
+				float MHgt = sqrt(max(0.0f, 1.0f - MDoverR * MDoverR));
+				BeadCov = MCov * 0.52f;
+				BeadHgt = MHgt;
+				BeadDoverR = MDoverR;
+				BeadNorm = normalize(float3(MDelta.x / MR, MDelta.y / MR, MHgt + 0.001f));
+			}
+
+			float TrailFilm = saturate(max(WetTrail, RivMask));
+			float AnyWater = max(max(BeadCov, TrailFilm), SplashRing);
+
+			if (AnyWater > 0.004f)
+			{
+				float2 BeadOffset = float2(-BeadNorm.x, BeadNorm.y) * 0.018f * BeadHgt;
+				float2 TrailOffset = float2(Perp.x, -Perp.y) * 0.008f * TrailFilm * (RivNoise.g * 2.0f - 1.0f);
+				float2 RefrOffset = (BeadCov > 0.02f) ? BeadOffset : TrailOffset;
+				float2 RefrUv = clamp(UvCoord + RefrOffset, float2(0.002f, 0.002f), float2(0.998f, 0.998f));
+
+				float2 RefrBufUV = ApplyScreenTransform(RefrUv, ViewportUVToSceneBufferUV);
+				float3 RefrRgb = SceneColorTexture.SampleLevel(TailfinLinearClampSampler, RefrBufUV, 0.0f).rgb;
+				if (uCloudsEnabled > 0.5f)
+				{
+					float4 RefrCloud = ResolvedCloudTexture.SampleLevel(TailfinLinearClampSampler, RefrUv, 0.0f);
+					RefrRgb = RefrRgb * saturate(RefrCloud.a) + max(float3(0.0f, 0.0f, 0.0f), RefrCloud.rgb);
+				}
+
+				float3 WetLight = lerp(uCloudBaseAmbient * 0.3f, BaseRgb, 0.67f);
+				float3 TrailRgb = lerp(BaseRgb, RefrRgb, 0.74f) * (1.0f - TrailFilm * 0.43f)
+					+ WetLight * (RivNoise.g * 0.81f) * TrailFilm;
+				Result = lerp(Result, TrailRgb, saturate(TrailFilm * GlassMask));
+
+				float3 SplashRgb = RefrRgb * 1.04f + WetLight * 0.22f;
+				Result = lerp(Result, SplashRgb, clamp(SplashRing * GlassMask * 0.36f, 0.0f, 0.6f));
+
+				if (BeadCov > 0.004f)
+				{
+					float3 TRight = normalize(float3(-DirL.z, 0.0f, DirL.x));
+					float3 TUp = normalize(cross(TRight, DirL));
+					float3 TOut = -DirL;
+
+					float3 SunDirL = normalize(float3(
+						dot(uCockpitRightTF, uSunDir),
+						dot(uCockpitUpTF, uSunDir),
+						dot(uCockpitBackTF, uSunDir)));
+					float3 SunT = float3(dot(SunDirL, TRight), dot(SunDirL, TUp), dot(SunDirL, TOut));
+					float3 SunForwardT = normalize(float3(SunT.x, SunT.y, abs(SunT.z) + 0.25f));
+
+					float3 ReflDir = reflect(float3(0.0f, 0.0f, -1.0f), BeadNorm);
+					float DirectSpec = pow(max(dot(ReflDir, SunT), 0.0f), 180.0f);
+					float CausticSpec = pow(max(dot(ReflDir, SunForwardT), 0.0f), 150.0f) * 0.75f;
+					float SunSpec = max(DirectSpec, CausticSpec) * 1.5f * uSunVisibility * (1.0f - uLocalInCloud * 0.9f) * smoothstep(-0.05f, 0.04f, uSunDir.y);
+
+					float3 ZenithL = normalize(float3(uCockpitRightTF.y, uCockpitUpTF.y, uCockpitBackTF.y));
+					float3 ZenithT = float3(dot(ZenithL, TRight), dot(ZenithL, TUp), abs(dot(ZenithL, TOut)) + 0.35f);
+					float SkyCapGlint = pow(max(dot(ReflDir, normalize(ZenithT)), 0.0f), 16.0f) * 0.68f;
+					float LowerCaustic = smoothstep(0.05f, 0.78f, -BeadNorm.y) * smoothstep(0.22f, 0.9f, BeadDoverR) * 0.65f;
+
+					float Fresnel = pow(1.0f - saturate(BeadNorm.z), 3.0f);
+					float UpperRimWeight = lerp(0.35f, 0.64f, saturate(BeadNorm.y * 0.5f + 0.5f));
+					float RimDark = 1.0f - smoothstep(0.58f, 1.0f, BeadDoverR) * UpperRimWeight;
+					float3 StrobeGlint = float3(0.85f, 0.93f, 1.0f) * (uStrobePulse * uLocalInCloud * 0.068f * (Fresnel + 0.018f));
+
+					float3 BeadRgb = lerp(BaseRgb, RefrRgb, 0.74f) * 0.74f * RimDark
+						+ uSunColor * SunSpec
+						+ WetLight * (Fresnel * 0.48f + LowerCaustic)
+						+ lerp(WetLight, uCloudTopAmbient, 0.24f) * SkyCapGlint
+						+ StrobeGlint;
+
+					Result = lerp(Result, BeadRgb, saturate(BeadCov * GlassMask));
+				}
+			}
+		}
+	}
+
+	return Result;
+}
+
+float4 MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition : SV_Position) : SV_Target0
+{
+	float2 ScreenUV = (SvPosition.xy - float2(SceneColorViewport_ViewportMin)) * SceneColorViewport_ViewportSizeInverse;
+	float2 BufferUV = UVAndScreenPos.xy;
+
+	float4 SceneCol = SceneColorTexture.SampleLevel(TailfinLinearClampSampler, BufferUV, 0.0f);
+	float DeviceZ = LookupDeviceZ(BufferUV);
+	bool bIsSky = (DeviceZ <= 1e-6f);
+
+	float2 ScreenPos = float2(ScreenUV.x * 2.0f - 1.0f, 1.0f - ScreenUV.y * 2.0f);
+	float SceneDepthCm = ConvertFromDeviceZ(max(DeviceZ, 1e-6f));
+	float4 HitTranslatedWorld = mul(float4(ScreenPos * SceneDepthCm, SceneDepthCm, 1.0f), PrimaryView.ScreenToTranslatedWorld);
+	float3 ToHitUE = HitTranslatedWorld.xyz - PrimaryView.TranslatedWorldCameraOrigin;
+	float HitDistM = length(ToHitUE) * 0.01f;
+	float SceneDist = bIsSky ? TAILFIN_MAX_CLOUD_DIST : HitDistM;
+
+	float4 SkyTranslatedWorld = mul(float4(ScreenPos * 1000000.0f, 1000000.0f, 1.0f), PrimaryView.ScreenToTranslatedWorld);
+	float3 RayDirUE = normalize(SkyTranslatedWorld.xyz - PrimaryView.TranslatedWorldCameraOrigin);
+	float3 RdW = UEDirToTailfin(RayDirUE);
+
+	float3 OutRgb = SceneCol.rgb;
+	if (bIsSky && uEnableSkyDome > 0.5f)
+	{
+		OutRgb = EvalSkyRadiance(RdW, 1.0f, 1.0f);
+	}
+	else if (!bIsSky && uEnableAerialPerspective > 0.5f)
+	{
+		float3 HitWorldPosTF = uCameraPos + RdW * HitDistM;
+		OutRgb = ApplyAerialPerspective(OutRgb, HitWorldPosTF);
+	}
+
+	if (uCloudsEnabled > 0.5f)
+	{
+		float4 Upsampled = ResolvedCloudTexture.SampleLevel(TailfinLinearClampSampler, ScreenUV, 0.0f);
+		float3 CrispCloudRgb = max(float3(0.0f, 0.0f, 0.0f), Upsampled.rgb);
+
+		float CloudMask = smoothstep(2.5f, 5.8f, SceneDist);
+		float FinalT = lerp(1.0f, saturate(Upsampled.a), CloudMask);
+		OutRgb = OutRgb * FinalT + CrispCloudRgb * CloudMask;
+
+		if (uLocalInCloud > 0.16f && uImcNearStart < 6.0f && SceneDist > 3.2f)
+		{
+			float TunnelActive = smoothstep(0.16f, 0.6f, uLocalInCloud);
+			float FwdAlign = abs(dot(RdW, uAircraftFwd));
+			float TunnelPeriphery = lerp(1.22f, 0.52f, pow(FwdAlign, 2.2f));
+
+			const float TOffsets[3] = { 2.0f, 8.2f, 18.5f };
+			const float Freqs[3] = { 0.22f, 0.115f, 0.062f };
+			const float Weights[3] = { 0.14f, 0.17f, 0.14f };
+			float2 Drift = uWindOffset * TAILFIN_WEATHER_WORLD_SPAN;
+
+			[unroll]
+			for (int si = 0; si < 3; ++si)
+			{
+				float EffShell = uImcNearStart + TOffsets[si];
+				float ShellGate = smoothstep(EffShell - 1.2f, EffShell + 1.8f, SceneDist);
+				float3 PShell = uCameraPos + RdW * EffShell + float3(Drift.x, 0.0f, Drift.y);
+				float4 DetS = Detail3DTexture.SampleLevel(TailfinLinearRepeatSampler, PShell * Freqs[si], 0.0f);
+				float WispVal = smoothstep(0.5f, 0.86f, DetS.r * 0.58f + DetS.a * 0.42f);
+				float ShredAlpha = WispVal * ShellGate * TunnelActive * TunnelPeriphery * Weights[si];
+				float3 DarkWisp = uCloudBaseAmbient * 0.64f;
+				float3 SilverWisp = uCloudTopAmbient * 1.32f;
+				float3 ShredCol = lerp(DarkWisp, SilverWisp, smoothstep(0.28f, 0.76f, DetS.g));
+				OutRgb = lerp(OutRgb, ShredCol, clamp(ShredAlpha, 0.0f, 0.24f));
+			}
+		}
+	}
+
+	if (uLightningIntensity > 0.0005f && SceneDist > 124.0f)
+	{
+		float3 Delta = uLightningPos - uCameraPos;
+		float Angular = max(dot(RdW, normalize(Delta)), 0.0f);
+		float Path = saturate(SceneDist / max(length(Delta), 0.001f));
+		float Haze = pow(Angular, 7.0f) * 0.057f + pow(Angular, 195.0f) * 0.028f;
+		float Corona = Haze * uLightningIntensity * Path;
+		OutRgb += float3(0.54f, 0.54f, 1.0f) * Corona;
+	}
+
+	float3 WithRain = ApplyWindscreenRain(OutRgb, ScreenUV, SceneDist, RdW);
+	return float4(WithRain, SceneCol.a);
+}

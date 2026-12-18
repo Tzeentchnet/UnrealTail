@@ -1,0 +1,18 @@
+# Unreal Engine build / cache output
+Binaries/
+Intermediate/
+DerivedDataCache/
+Saved/
+Plugins/*/Binaries/
+Plugins/*/Intermediate/
+
+# IDE / project files
+.vs/
+.vscode/
+.idea/
+*.sln
+*.suo
+*.opensdf
+*.sdf
+*.VC.db
+*.VC.opendb

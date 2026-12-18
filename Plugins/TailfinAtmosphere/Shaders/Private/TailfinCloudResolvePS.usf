@@ -1,0 +1,210 @@
+#include "TailfinCommon.ush"
+
+SCREEN_PASS_TEXTURE_VIEWPORT(ResolveViewport)
+FScreenTransform ViewportUVToSceneBufferUV;
+
+Texture2D<float4> RawCloudTexture;
+Texture2D<float4> RawMetaTexture;
+Texture2D<float4> PrevAccumTexture;
+Texture2D<float> PrevDistanceTexture;
+
+float3 RGBToYCoCg(float3 C)
+{
+	return float3(
+		dot(C, float3(0.25f, 0.5f, 0.25f)),
+		dot(C, float3(0.5f, 0.0f, -0.5f)),
+		dot(C, float3(-0.25f, 0.5f, -0.25f)));
+}
+
+float3 YCoCgToRGB(float3 C)
+{
+	return float3(C.x + C.y - C.z, C.x + C.z, C.x - C.y - C.z);
+}
+
+float3 ClipHistoryToAABB(float3 History, float3 BoxMin, float3 BoxMax)
+{
+	float3 Center = (BoxMax + BoxMin) * 0.5f;
+	float3 Extents = (BoxMax - BoxMin) * 0.5f + 1e-6f;
+	float3 Offset = History - Center;
+	float3 Unit = abs(Offset / Extents);
+	float MaxAxis = max(Unit.x, max(Unit.y, Unit.z));
+	return (MaxAxis > 1.0f) ? (Center + Offset / MaxAxis) : History;
+}
+
+float4 SampleHistoryCatmullRom(float2 UV)
+{
+	float2 P = UV * uResolveResolution;
+	float2 Corner = floor(P - 0.5f) + 0.5f;
+	float2 F = P - Corner;
+	float2 W0 = F * -0.5f * (1.0f - F) * (1.0f - F);
+	float2 W3 = F * F * -0.5f * (1.0f - F);
+	float2 W12 = 1.0f - (W0 + W3);
+	float2 W2 = F * (F * (-1.5f * F + 2.0f) + 0.5f);
+	float2 Center = Corner + (W2 / W12);
+
+	float2 InvRes = 1.0f / uResolveResolution;
+	float Wc = W12.x * W12.y;
+	float4 Neighbors =
+		PrevAccumTexture.SampleLevel(TailfinLinearClampSampler, float2(Corner.x - 1.0f, Center.y) * InvRes, 0.0f) * (W0.x * W12.y)
+		+ PrevAccumTexture.SampleLevel(TailfinLinearClampSampler, float2(Corner.x + 2.0f, Center.y) * InvRes, 0.0f) * (W3.x * W12.y)
+		+ PrevAccumTexture.SampleLevel(TailfinLinearClampSampler, float2(Center.x, Corner.y - 1.0f) * InvRes, 0.0f) * (W0.y * W12.x)
+		+ PrevAccumTexture.SampleLevel(TailfinLinearClampSampler, float2(Center.x, Corner.y + 2.0f) * InvRes, 0.0f) * (W3.y * W12.x);
+
+	float4 CenterTap = PrevAccumTexture.SampleLevel(TailfinLinearClampSampler, Center * InvRes, 0.0f);
+	return max(float4(0.0f, 0.0f, 0.0f, 0.0f), (CenterTap * Wc + Neighbors) / (W12.x + W12.y - Wc));
+}
+
+float KarisScale(float3 RGB)
+{
+	return 1.0f / (dot(RGB, float3(0.2126f, 0.7152f, 0.0722f)) * 0.35f + 1.0f);
+}
+
+float3 InvKarisRGB(float3 Scaled)
+{
+	float Lum = dot(Scaled, float3(0.2126f, 0.7152f, 0.0722f));
+	return Scaled / max(0.05f, 1.0f - Lum * 0.35f);
+}
+
+void MainPS(
+	float4 SvPosition : SV_Position,
+	out float4 OutResolved : SV_Target0,
+	out float OutLogDist : SV_Target1)
+{
+	float2 UvCoord = (SvPosition.xy - float2(ResolveViewport_ViewportMin)) * ResolveViewport_ViewportSizeInverse;
+	float2 InvRes = uCloudInvResolution;
+
+	float2 RawPixel = UvCoord * uCloudResolution - uCloudSubpixel;
+	float2 Center = floor(RawPixel) + 0.5f;
+
+	float2 BufferUV = ApplyScreenTransform(UvCoord, ViewportUVToSceneBufferUV);
+	float DeviceZ = LookupDeviceZ(BufferUV);
+	bool bIsSky = (DeviceZ <= 1e-6f);
+
+	float2 ScreenPos = float2(UvCoord.x * 2.0f - 1.0f, 1.0f - UvCoord.y * 2.0f);
+	float SceneDepthCm = ConvertFromDeviceZ(max(DeviceZ, 1e-6f));
+	float4 HitTranslatedWorld = mul(float4(ScreenPos * SceneDepthCm, SceneDepthCm, 1.0f), PrimaryView.ScreenToTranslatedWorld);
+	float SceneHitDistM = length(HitTranslatedWorld.xyz - PrimaryView.TranslatedWorldCameraOrigin) * 0.01f;
+	float SceneDist = bIsSky ? TAILFIN_MAX_CLOUD_DIST : SceneHitDistM;
+
+	float CenterLogDist = log2(SceneDist + 1.0f);
+	const float LogRange = log2(TAILFIN_MAX_CLOUD_DIST + 1.0f);
+	OutLogDist = CenterLogDist / LogRange;
+
+	float FgBypass = smoothstep(4.6f, 6.0f, CenterLogDist);
+	float TemporalReady = uHistoryValid * (1.0f - uMotionFactor * 0.6f);
+	float Sharpness = lerp(1.39f, 2.88f, TemporalReady);
+
+	float3 M1 = float3(0.0f, 0.0f, 0.0f);
+	float3 M2 = float3(0.0f, 0.0f, 0.0f);
+	float MinT = 1.0f;
+	float MaxT = 0.0f;
+	float MinLogD = CenterLogDist;
+	float MaxLogD = CenterLogDist;
+	float4 SpatialAccum = float4(0.0f, 0.0f, 0.0f, 0.0f);
+	float SpatialWeight = 0.0f;
+	float HitKmAccum = 0.0f;
+	float HitKmWeight = 0.0f;
+	float ValidWeight = 0.0f;
+
+	[unroll]
+	for (int oy = -1; oy <= 1; ++oy)
+	{
+		[unroll]
+		for (int ox = -1; ox <= 1; ++ox)
+		{
+			float2 TapCenter = Center + float2(float(ox), float(oy));
+			float2 TapUV = TapCenter * InvRes;
+			float4 Tap = RawCloudTexture.SampleLevel(TailfinLinearClampSampler, TapUV, 0.0f);
+			float4 TapMeta = RawMetaTexture.SampleLevel(TailfinLinearClampSampler, TapUV, 0.0f);
+			float TapLogD = TapMeta.y;
+			float Diff = abs(CenterLogDist - TapLogD);
+			float DepthSim = exp(Diff * -4.6f);
+			float Valid = 1.0f - smoothstep(0.3f, 1.3f, Diff);
+			float2 Offset = TapCenter - RawPixel;
+			float RadiusSq = dot(Offset, Offset);
+			float W = DepthSim * exp(-Sharpness * RadiusSq);
+
+			SpatialAccum += Tap * W;
+			SpatialWeight += W;
+
+			float WHit = DepthSim / (RadiusSq + 0.54f);
+			HitKmAccum += TapMeta.x * WHit;
+			HitKmWeight += WHit;
+
+			float3 TapY = RGBToYCoCg(Tap.rgb * KarisScale(Tap.rgb));
+			M1 += TapY * Valid;
+			M2 += TapY * TapY * Valid;
+			ValidWeight += Valid;
+
+			if (Valid > 0.05f)
+			{
+				MinT = min(MinT, Tap.a);
+				MaxT = max(MaxT, Tap.a);
+			}
+			MinLogD = min(MinLogD, TapLogD);
+			MaxLogD = max(MaxLogD, TapLogD);
+		}
+	}
+
+	float HitDistM = (HitKmAccum / max(HitKmWeight, 0.0001f)) * 1000.0f;
+	float Count = max(ValidWeight, 0.001f);
+	float3 MeanY = M1 / Count;
+	float3 VarY = max(float3(0.0f, 0.0f, 0.0f), (M2 / Count) - MeanY * MeanY);
+	float4 DenoisedCurr = (SpatialWeight > 0.00008f)
+		? (SpatialAccum / max(SpatialWeight, 0.00008f))
+		: float4(0.0f, 0.0f, 0.0f, 1.0f);
+
+	float4 Result = DenoisedCurr;
+
+	if (ValidWeight > 0.85f && uHistoryValid > 0.5f && FgBypass > 0.0f)
+	{
+		float4 SkyTranslatedWorld = mul(float4(ScreenPos * 1000000.0f, 1000000.0f, 1.0f), PrimaryView.ScreenToTranslatedWorld);
+		float3 RayDirUE = normalize(SkyTranslatedWorld.xyz - PrimaryView.TranslatedWorldCameraOrigin);
+		float3 RdWorld = UEDirToTailfin(RayDirUE);
+
+		float3 WorldCloudPos = uCameraPos + RdWorld * HitDistM + float3(uWindAdvectStep.x, 0.0f, uWindAdvectStep.y);
+		float4 PrevClip = mul(float4(WorldCloudPos, 1.0f), uPrevViewProj);
+		bool bValidClipW = (PrevClip.w > 0.0001f);
+		float2 NdcXY = PrevClip.xy / max(abs(PrevClip.w), 0.0001f);
+		float2 PrevUV = float2(NdcXY.x * 0.5f + 0.5f, 0.5f - NdcXY.y * 0.5f);
+
+		if (bValidClipW && PrevUV.x > 0.002f && PrevUV.x < 0.998f && PrevUV.y > 0.002f && PrevUV.y < 0.998f)
+		{
+			float3 StdY = sqrt(VarY + 1e-7f);
+
+			float DepthEdgeSpan = MaxLogD - MinLogD;
+			float NearEdgeMask = 1.0f - smoothstep(5.8f, 9.2f, MinLogD);
+			float IsFgDepthEdge = smoothstep(0.32f, 1.0f, DepthEdgeSpan) * NearEdgeMask;
+
+			float FlashRelax = saturate(max(uLightningIntensity, uStrobePulse * uLocalInCloud));
+			float Gamma = lerp(1.88f, 0.75f, max(IsFgDepthEdge, FlashRelax * 0.55f));
+			float3 BoxMinY = MeanY - StdY * Gamma;
+			float3 BoxMaxY = MeanY + StdY * Gamma;
+
+			float4 Prev = SampleHistoryCatmullRom(PrevUV);
+			float PrevKS = KarisScale(Prev.rgb);
+			float3 PrevY = RGBToYCoCg(Prev.rgb * PrevKS);
+			float3 ClippedY = ClipHistoryToAABB(PrevY, BoxMinY, BoxMaxY);
+			float3 ClippedRGB = max(float3(0.0f, 0.0f, 0.0f), InvKarisRGB(YCoCgToRGB(ClippedY)));
+			float TSlack = 0.015f * (1.0f - IsFgDepthEdge);
+			float ClippedT = clamp(Prev.a, max(0.0f, MinT - TSlack), min(1.0f, MaxT + TSlack));
+
+			float ImcLiveMotion = uLocalInCloud * 0.18f;
+			float2 PixelDelta = Center - RawPixel;
+			float Confidence = smoothstep(0.02f, 0.42f, dot(PixelDelta, PixelDelta));
+			float BaseAlpha = lerp(Confidence * 0.075f + 0.858f, 0.72f, max(uMotionFactor, ImcLiveMotion));
+			float EdgeAlpha = BaseAlpha * lerp(1.0f, 0.26f, IsFgDepthEdge);
+
+			float PriorLogDist = PrevDistanceTexture.SampleLevel(TailfinLinearClampSampler, PrevUV, 0.0f) * LogRange;
+			float Near = 1.0f - smoothstep(9.0f, 11.0f, min(PriorLogDist, CenterLogDist));
+			float Disoccluded = smoothstep(0.23f, 0.91f, abs(PriorLogDist - CenterLogDist)) * Near;
+			float TemporalAlpha = EdgeAlpha * (1.0f - Disoccluded) * FgBypass * (1.0f - FlashRelax * 0.41f);
+
+			Result = float4(
+				lerp(DenoisedCurr.rgb, ClippedRGB, TemporalAlpha),
+				lerp(DenoisedCurr.a, ClippedT, TemporalAlpha));
+		}
+	}
+
+	OutResolved = Result;
+}

@@ -1,0 +1,25 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "1.0",
+	"FriendlyName": "Tailfin Atmosphere",
+	"Description": "Unreal Engine 5.8 port of felixpy/tailfin sky, weather, and dual-cascade volumetric cloud system",
+	"Category": "Rendering",
+	"CreatedBy": "UnrealTail",
+	"CanContainContent": true,
+	"IsBetaVersion": false,
+	"Installed": false,
+	"Modules": [
+		{
+			"Name": "TailfinAtmosphere",
+			"Type": "Runtime",
+			"LoadingPhase": "PostConfigInit"
+		}
+	],
+	"Plugins": [
+		{
+			"Name": "ProceduralMeshComponent",
+			"Enabled": true
+		}
+	]
+}

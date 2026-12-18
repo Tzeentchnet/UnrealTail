@@ -1,0 +1,525 @@
+#include "TailfinCommon.ush"
+
+SCREEN_PASS_TEXTURE_VIEWPORT(CloudViewport)
+FScreenTransform ViewportUVToSceneBufferUV;
+
+Texture3D<float4> NearFieldTexture;
+Texture3D<float4> NearLightTexture;
+Texture3D<float4> FarFieldTexture;
+Texture3D<float4> FarLightTexture;
+
+float4 SampleCascadeField(float3 PosWeather, float Blend)
+{
+	float4 Result = float4(0.0f, 0.0f, 0.0f, 0.0f);
+	if (Blend < 1.0f)
+	{
+		Result = NearFieldTexture.SampleLevel(TailfinLinearClampSampler, NearCascadeUVW(PosWeather), 0.0f);
+	}
+	if (Blend > 0.0f)
+	{
+		float4 Coarse = FarFieldTexture.SampleLevel(TailfinLinearClampSampler, FarCascadeUVW(PosWeather), 0.0f);
+		Result = lerp(Result, Coarse, Blend);
+	}
+	return Result;
+}
+
+float4 SampleCascadeLight(float3 PosWeather, float Blend)
+{
+	float4 Result = float4(0.0f, 0.0f, 0.0f, 0.0f);
+	if (Blend < 1.0f)
+	{
+		Result = NearLightTexture.SampleLevel(TailfinLinearClampSampler, NearCascadeUVW(PosWeather), 0.0f);
+	}
+	if (Blend > 0.0f)
+	{
+		float4 Coarse = FarLightTexture.SampleLevel(TailfinLinearClampSampler, FarCascadeUVW(PosWeather), 0.0f);
+		Result = lerp(Result, Coarse, Blend);
+	}
+	return Result;
+}
+
+float CloudSunlight(float3 PosWeather)
+{
+	float Lift = max(0.0f, uCloudBase - 375.0f - PosWeather.y);
+	float T = Lift / max(uLightDir.y, 0.038f);
+	float3 Entry = PosWeather + float3(uLightDir.x * T, Lift, uLightDir.z * T);
+	float4 Visibility = SampleCascadeLight(Entry, CascadeWeight(Entry));
+	float2 Edge = abs(FarCascadeUVW(Entry).xy - 0.5f);
+	float Fade = smoothstep(0.39f, 0.49f, max(Edge.x, Edge.y));
+	float Through = dot(Visibility.rga, float3(0.55f, 0.34f, 0.11f));
+	return lerp(Through, 1.0f, Fade);
+}
+
+float3 RotatePlume(float3 P)
+{
+	return float3(
+		dot(P, float3(0.8f, 0.0f, -0.6f)),
+		dot(P, float3(0.36f, 0.8f, 0.48f)),
+		dot(P, float3(0.48f, -0.6f, 0.64f)));
+}
+
+float CloudMoisture(float3 P, float Lod, float4 Field)
+{
+	float Layer = smoothstep(0.18f, 0.85f, uOvercastMix);
+	float Anvil = uStormDarkening * 0.12f * smoothstep(0.73f, 0.94f, Field.b);
+	float3 Scale = float3(1.0f - Layer * 0.12f, 1.0f + Layer * 0.52f + Anvil, 1.0f);
+	float3 Flow = P * Scale;
+
+	float4 Large = Detail3DTexture.SampleLevel(TailfinLinearRepeatSampler, Flow * (1.0f / 2970.0f), 0.0f);
+	float3 Plume = RotatePlume(Flow) * (1.0f / 946.0f) + (Large.gba - 0.5f) * 0.13f;
+	float4 Medium = Detail3DTexture.SampleLevel(TailfinLinearRepeatSampler, Plume, 0.0f);
+
+	float Humidity = (Field.r - 0.5f)
+		+ (Large.r - 0.5f) * 0.455f
+		+ (Medium.r - 0.5f) * 0.237f;
+
+	if (Lod < 76.0f && Humidity > -0.16f && Humidity < 0.42f)
+	{
+		float4 Fine = Detail3DTexture.SampleLevel(TailfinLinearRepeatSampler, Flow.zxy * (1.0f / 269.0f) + (Medium.gba - 0.5f) * 0.168f, 0.0f);
+		float Weight = 1.0f - smoothstep(16.0f, 76.0f, Lod);
+		Humidity += (Fine.r - 0.5f) * 0.138f * Weight;
+
+		if (Lod < 23.0f)
+		{
+			float4 Spray = Detail3DTexture.SampleLevel(TailfinLinearRepeatSampler, RotatePlume(Flow.yzx) * (1.0f / 78.0f) + (Fine.gba - 0.5f) * 0.202f, 0.0f);
+			float Tiny = 1.0f - smoothstep(5.0f, 23.0f, Lod);
+			Humidity += (Spray.r - 0.5f) * 0.076f * Tiny;
+		}
+	}
+
+	float Edge = smoothstep(-0.004f, 0.164f, Humidity);
+	float Fade = smoothstep(0.0f, 0.045f, Field.b) * (1.0f - smoothstep(0.93f, 1.0f, Field.b));
+	return Edge * Fade * uCloudDensityMult;
+}
+
+float4 CloudLocalLight(float3 P, float Blend, float Lod, float Jitter, float Density, float4 Field)
+{
+	float4 Broad = SampleCascadeLight(P, Blend);
+	float Optical = 0.0f;
+	float Vertical = 0.0f;
+
+	if (uLightDir.y > -0.069f)
+	{
+		float Start = Jitter - 0.5f;
+		float3 NearSun = P + uLightDir * (Start * 16.0f + 26.0f);
+		float3 FarSun = P + uLightDir * (Start * 70.0f + 106.0f);
+		float4 FarField = SampleCascadeField(FarSun, Blend);
+		float4 NearField = lerp(Field, FarField, 0.245f);
+		float NearDensity = CloudMoisture(NearSun, Lod, NearField);
+		float FarDensity = FarField.a * uCloudDensityMult;
+		Optical = (Density * 6.0f + NearDensity * 62.0f + FarDensity * 112.0f) * uCloudSigma;
+
+		float3 Above = P + float3(0.0f, Start * 34.0f + 64.0f, 0.0f);
+		float Sky = SampleCascadeField(Above, Blend).a * uCloudDensityMult;
+		Vertical = Sky * 19.0f * uCloudSigma;
+	}
+
+	return Broad * exp(float4(Optical * -1.38f, Optical * -0.39f, -Vertical, Optical * -0.093f));
+}
+
+float3 CloudPhase(float CosTheta)
+{
+	float Forward = min(EvalHG(CosTheta, 0.83f), 4.85f);
+	float Single = (Forward * 0.38f + EvalHG(CosTheta, 0.44f) * 0.36f + EvalHG(CosTheta, -0.33f) * 0.26f) * 17.7f;
+	float Second = lerp(0.079577f, EvalHG(CosTheta, 0.3f), 0.61f) * 5.95f;
+	return float3(Single, Second, 0.216f);
+}
+
+float3 CloudRadiance(float3 Phase, float4 Light, float4 Field, float3 DirectSun, float Density)
+{
+	float Tower = uStormDarkening * (smoothstep(0.15f, 0.83f, Field.b) * -0.55f + 0.63f);
+	float Height = smoothstep(0.02f, 0.92f, Field.g);
+	float SkyView = Light.b * 0.85f + 0.15f;
+	float Core = smoothstep(0.001f, 0.014f, Density);
+	float Above = Height * 0.47f + SkyView * 0.53f;
+	float SunEnergy = Phase.r * Light.r * (Core * 0.3f + 0.91f)
+		+ Phase.g * Light.g * (Above * 0.48f + 0.52f)
+		+ Phase.b * Light.a * Above;
+	float LowLight = 1.0f - smoothstep(-0.035f, 0.18f, uLightDir.y);
+	float3 Tint = lerp(float3(0.53f, 0.29f, 0.13f), float3(1.35f, 1.24f, 0.96f), Field.b);
+	float3 Scatter = DirectSun * SunEnergy * (1.0f - Tower) * lerp(float3(1.0f, 1.0f, 1.0f), Tint, LowLight);
+	float3 Sky = lerp(uCloudBaseAmbient, uCloudTopAmbient, Height);
+	float CoolBase = smoothstep(0.02f, 0.32f, Field.b);
+	float Diffuse = uSkyCover * (CoolBase * 0.23f + 0.047f) * (SkyView * -0.28f + 1.0f);
+	float3 Ambient = Sky * (SkyView * 0.435f + 0.113f + Diffuse) * (1.0f - Tower);
+	float3 Ground = uGroundBounceColor * pow(saturate(1.0f - Field.g), 2.0f) * (1.0f - uStormDarkening * 0.7f) * 0.205f;
+	return Scatter + Ambient + Ground;
+}
+
+float2 IntersectCloudLayer(float Y, float Dy, float Bottom, float Top)
+{
+	float A = (1.0f - Dy * Dy) * TAILFIN_EARTH_CURVATURE;
+	float UpperD = Dy * Dy + A * 4.0f * (Top - Y);
+	float LowerD = Dy * Dy + A * 4.0f * (Bottom - Y);
+	float Upper = sqrt(max(UpperD, 0.0f));
+	float Lower = sqrt(max(LowerD, 0.0f));
+	bool bDescending = (Dy < 0.0f);
+	bool bAbove = (Y > Top);
+	bool bBelow = (Y < Bottom);
+	const float Eps = 1e-9f;
+
+	float EntryTop = ((Y - Top) * 2.0f) / max(Eps, Upper - Dy);
+	float EntryBottom = ((Bottom - Y) * 2.0f) / max(Eps, Lower + Dy);
+	float Entry = bAbove ? EntryTop : (bBelow ? EntryBottom : 3.6f);
+
+	float ExitTop = bDescending
+		? ((Upper - Dy) / max(Eps, A * 2.0f))
+		: (((Top - Y) * 2.0f) / max(Eps, Upper + Dy));
+	bool bHitsBase = bDescending && (Y >= Bottom) && (LowerD > 0.0f);
+	float ExitBase = ((Y - Bottom) * 2.0f) / max(Eps, Lower - Dy);
+	float End = bHitsBase ? ExitBase : ExitTop;
+	bool bValid = (UpperD > 0.0f) && (!bAbove || bDescending);
+
+	return float2(min(Entry, TAILFIN_MAX_CLOUD_DIST), bValid ? min(End, TAILFIN_MAX_CLOUD_DIST) : 0.0f);
+}
+
+float3 EvalLightningScatter(float3 PosTF)
+{
+	float3 Glow = float3(0.0f, 0.0f, 0.0f);
+	if (uLightningIntensity > 0.001f)
+	{
+		float3 Delta = (PosTF - uLightningPos) * 0.001f;
+		float3 Line = uLightningAxis;
+		float3 Closest = Line * clamp(dot(Delta, Line), -2.7f, 5.5f);
+		float3 Offset = Delta - Closest;
+		float Separation = dot(Offset, Offset);
+		float Alignment = max(0.0f, dot(normalize(PosTF - uCameraPos), normalize(uLightningPos - uCameraPos)));
+		float Ambient = exp(dot(Delta, Delta) * -0.0124f) * 0.13f;
+		float Hot = exp(Separation * -0.325f) * 0.76f;
+		float Local = exp(Separation * -0.048f) * 0.42f;
+		float Light = Ambient + Hot + Local;
+		float Diffused = pow(Alignment, 17.0f) * 0.16f + 0.039f;
+		Glow = float3(1.13f, 1.38f, 2.61f) * lerp(Light, Diffused, uImcCoreStrength) * uLightningIntensity;
+	}
+	return Glow;
+}
+
+float EvalRainCurtain(float3 P)
+{
+	float Amount = 0.0f;
+	float Depth = uCloudTop - uCloudBase;
+	float Source = uCloudBase + Depth * 0.28f;
+	float Drop = Source - P.y;
+	if (uRainColumn > 0.01f && Drop > 0.0f)
+	{
+		float2 Projected = P.xz + float2(0.39f, -0.26f) * Drop;
+		float3 Pos = float3(Projected.x, Source, Projected.y);
+		float SourceWater = SampleCascadeField(Pos, CascadeWeight(Pos)).a;
+		float2 Shear = float2(dot(Projected, float2(0.68f, -0.47f)), dot(Projected, float2(0.56f, 0.83f)));
+		float4 Streaks = WeatherTexture.SampleLevel(TailfinLinearRepeatSampler, Shear * float2(0.00013f, 0.00038f), 0.0f);
+		float Veil = smoothstep(0.27f, 0.94f, SourceWater)
+			* smoothstep(0.0f, Depth * 0.14f, Drop)
+			* smoothstep(0.16f, 0.78f, Streaks.r * 0.61f + Streaks.g * 0.39f);
+		Amount = Veil * uRainColumn;
+	}
+	return Amount;
+}
+
+float4 EvalCloudShafts(float3 Rd, float Start, float End, float Phase)
+{
+	float4 Result = float4(0.0f, 0.0f, 0.0f, 1.0f);
+	float Span = End - Start;
+	if (Span > 240.0f && (uSunDir.y > -0.07f || uRainColumn > 0.0f))
+	{
+		int Taps = (uRainColumn > 0.01f) ? 19 : 7;
+		float Step = Span / float(Taps);
+		float Mu = max(0.0f, dot(Rd, uSunDir));
+		float Mie = pow(Mu, 7.0f) * 1.34f + pow(Mu, 34.0f) * 3.08f + 0.19f;
+		float3 Amber = uSunColor * Mie;
+		float3 Haze = uMidSkyColor * 0.52f + uHorizonColor * 0.08f;
+		float3 RainColor = uCloudBaseAmbient * 0.72f + uCloudTopAmbient * 0.22f + float3(0.39f, 0.54f, 0.88f) * uLightningIntensity;
+		float3 Light = float3(0.0f, 0.0f, 0.0f);
+		float Trans = 1.0f;
+
+		for (int i = 0; i < Taps; ++i)
+		{
+			float Dither = frac(Phase + float(i) * 0.75487767f);
+			float Dist = Start + (float(i) + Dither) * Step;
+			float3 P = TailfinToWeather(uCameraPos + Rd * Dist);
+			float Visibility = CloudSunlight(P);
+			float RainLoad = EvalRainCurtain(P) * 0.000175f;
+			float Air = exp(-max(0.0f, P.y) / 4900.0f) * uAerialExtinction * 1.13f;
+			float Sigma = Air + RainLoad;
+			float T = exp(-Sigma * Step);
+			float Wet = saturate(RainLoad / max(1e-8f, Sigma));
+			float3 Scattered = lerp(Haze, RainColor, Wet) + Amber * Visibility;
+			Light += Scattered * Trans * (1.0f - T);
+			Trans *= T;
+		}
+		Result = float4(Light, Trans);
+	}
+	return Result;
+}
+
+void MainPS(
+	float4 SvPosition : SV_Position,
+	out float4 OutCloud : SV_Target0,
+	out float4 OutMeta : SV_Target1)
+{
+	float2 ScreenUV = (SvPosition.xy - float2(CloudViewport_ViewportMin)) * CloudViewport_ViewportSizeInverse;
+	float2 UvCoord = ScreenUV + uCloudSubpixel * uCloudInvResolution;
+	float2 ClampedUV = saturate(UvCoord);
+	float2 BufferUV = ApplyScreenTransform(ClampedUV, ViewportUVToSceneBufferUV);
+
+	float DeviceZ = LookupDeviceZ(BufferUV);
+	bool bIsSky = (DeviceZ <= 1e-6f);
+
+	float2 ScreenPos = float2(UvCoord.x * 2.0f - 1.0f, 1.0f - UvCoord.y * 2.0f);
+	float SceneDepthCm = ConvertFromDeviceZ(max(DeviceZ, 1e-6f));
+	float4 HitTranslatedWorld = mul(float4(ScreenPos * SceneDepthCm, SceneDepthCm, 1.0f), PrimaryView.ScreenToTranslatedWorld);
+	float3 ToHitUE = HitTranslatedWorld.xyz - PrimaryView.TranslatedWorldCameraOrigin;
+	float HitDistM = length(ToHitUE) * 0.01f;
+	float SceneDist = bIsSky ? TAILFIN_MAX_CLOUD_DIST : HitDistM;
+	float LogSceneDist = log2(SceneDist + 1.0f);
+
+	float3 AccumLight = float3(0.0f, 0.0f, 0.0f);
+	float FinalT = 1.0f;
+	float HitDistKm = TAILFIN_MAX_CLOUD_DIST * 0.001f;
+	float HasCloud = 0.0f;
+
+	if (uCloudsEnabled > 0.5f)
+	{
+		float4 SkyTranslatedWorld = mul(float4(ScreenPos * 1000000.0f, 1000000.0f, 1.0f), PrimaryView.ScreenToTranslatedWorld);
+		float3 RayDirUE = normalize(SkyTranslatedWorld.xyz - PrimaryView.TranslatedWorldCameraOrigin);
+		float3 RdWorld = UEDirToTailfin(RayDirUE);
+
+		float SlabMin = max(100.0f, uCloudBase - 360.0f);
+		float SlabMax = uCloudTop + 160.0f;
+		float RoY = uCameraPos.y;
+		float RdY = RdWorld.y;
+
+		float2 Layer = IntersectCloudLayer(RoY, RdY, SlabMin, SlabMax);
+		float TStart = min(Layer.x, SceneDist);
+		float TEnd = min(Layer.y, SceneDist);
+		float MarchSpan = TEnd - TStart;
+
+		float SlabHitKm = clamp(TStart + MarchSpan * 0.36f, 40.0f, TAILFIN_MAX_CLOUD_DIST) * 0.001f;
+		HitDistKm = SlabHitKm;
+
+		float ImcCoreActive = uImcCoreStrength;
+		if ((MarchSpan > 4.0f || ImcCoreActive > 0.05f) && SceneDist > 2.6f)
+		{
+			float4 Ranks = SamplingTexture.SampleLevel(TailfinPointRepeatSampler, SvPosition.xy / 64.0f, 0.0f) * (255.0f / 256.0f) + (0.5f / 256.0f);
+			float4 Sequence = frac(Ranks + float4(0.618034f, 0.414214f, 0.754878f, 0.56984f) * uTemporalJitter);
+			float Jitter = Sequence.r;
+			float LightJitter = Sequence.g;
+			float StrideScale = Sequence.b * 0.088f + 0.956f;
+			float SkipScale = Sequence.a * 0.19f + 0.905f;
+
+			float CosTheta = dot(RdWorld, uLightDir);
+			float3 DirectSun = uLightColor * smoothstep(-0.075f, 0.055f, uLightDir.y);
+			float3 Phase = CloudPhase(CosTheta);
+
+			float Transmittance = 1.0f;
+			float HitWeightSum = 0.0f;
+			float HitDistSum = 0.0f;
+
+			float LowAltitudeHaze = 1.0f - smoothstep(2200.0f, 11000.0f, RoY);
+			float3 HorizonTint = EvalSkyRadiance(normalize(float3(RdWorld.x, max(RdWorld.y, -uEarthHorizonDip + 0.005f), RdWorld.z)), 0.0f, 0.0f);
+			float TowardSun = pow(max(CosTheta, 0.0f), 7.0f);
+			float3 NearTint = lerp(uMidSkyColor * 0.82f, HorizonTint, TowardSun * 0.27f + 0.095f);
+			float Aerosol = LowAltitudeHaze * 0.7f + TowardSun * 0.18f;
+
+			if (ImcCoreActive > 0.05f && SceneDist > uImcNearStart)
+			{
+				const int IMC_STEPS = 18;
+				const float InvImcSteps = 1.0f / float(IMC_STEPS);
+				const float ImcSpan = 210.0f;
+				float3 StormLightDir = normalize(float3(0.34f, 0.84f, -0.42f));
+				float ShaftBias = saturate(dot(RdWorld, StormLightDir) * 0.5f + 0.5f);
+
+				for (int i = 0; i < IMC_STEPS; ++i)
+				{
+					float F0 = float(i) * InvImcSteps;
+					float F1 = float(i + 1) * InvImcSteps;
+					float C0 = F0 * 0.2f + F0 * F0 * 0.8f;
+					float C1 = F1 * 0.2f + F1 * F1 * 0.8f;
+
+					float T0 = uImcNearStart + ImcSpan * C0;
+					float T1 = uImcNearStart + ImcSpan * C1;
+					float TNear = lerp(T0, T1, Jitter);
+					float StepNear = max(0.8f, min(T1, SceneDist) - T0);
+
+					if (T0 < SceneDist && Transmittance > 0.0022f)
+					{
+						float3 NearPos = uCameraPos + RdWorld * TNear;
+						float3 AdvPos = TailfinToWeather(NearPos);
+						float RelNear = TNear - uImcNearStart;
+
+						float4 CellS = Noise3DTexture.SampleLevel(TailfinLinearRepeatSampler, AdvPos * (1.0f / 560.0f), 0.0f);
+						float4 MidDet = Detail3DTexture.SampleLevel(TailfinLinearRepeatSampler, AdvPos * (1.0f / 125.0f), 0.0f);
+
+						float MacroShaft = smoothstep(0.24f, 0.76f, CellS.r * 0.64f + CellS.g * 0.36f);
+						float MidRoll = MidDet.r * 0.56f + MidDet.g * 0.28f + MidDet.a * 0.16f;
+						float RawSwirl = MacroShaft * 0.48f + MidRoll * 0.52f;
+
+						float NearGate = smoothstep(uImcNearStart, uImcNearStart + 10.5f, TNear);
+						float BillowWall = smoothstep(0.44f, 0.66f, RawSwirl);
+						float FarCoreLock = smoothstep(92.0f, 175.0f, RelNear) * 0.92f;
+						float LocalDensity = max(BillowWall, FarCoreLock) * NearGate;
+
+						float3 TapPos = AdvPos + StormLightDir * 85.0f;
+						float TapMacro = Noise3DTexture.SampleLevel(TailfinLinearRepeatSampler, TapPos * (1.0f / 560.0f), 0.0f).r;
+						float Occl = saturate(TapMacro * 0.66f + MidDet.b * 0.34f);
+						float ShaftLight = exp(Occl * -3.5f) * lerp(0.14f, 1.0f, MacroShaft) * lerp(0.46f, 1.52f, ShaftBias);
+
+						float3 BroodingCore = uCloudTopAmbient * 0.42f;
+						float3 MistSilver = uCloudTopAmbient * 2.8f + DirectSun * 0.085f;
+						float RidgeCrest = smoothstep(0.38f, 0.74f, MidRoll) * 0.36f;
+						float BillowShade = saturate(pow(saturate(ShaftLight * 1.72f), 1.08f) + RidgeCrest * lerp(0.3f, 1.0f, MacroShaft));
+						float3 StepCol = lerp(BroodingCore, MistSilver, BillowShade)
+							+ DirectSun * (uSunVisibility * 0.08f * BillowShade)
+							+ EvalLightningScatter(NearPos) * (BillowShade * 0.58f + 0.12f);
+
+						float3 PDelta = NearPos - uPortWingPos;
+						float3 SDelta = NearPos - uStbdWingPos;
+						float DPortSq = dot(PDelta, PDelta);
+						float DStbdSq = dot(SDelta, SDelta);
+						float XenonLocal = exp(DPortSq * -0.026f) + exp(DStbdSq * -0.026f);
+						float PortTiny = exp(DPortSq * -0.22f);
+						float StbdTiny = exp(DStbdSq * -0.22f);
+						StepCol += (float3(0.88f, 0.95f, 1.0f) * (XenonLocal * uStrobePulse * 1.85f)
+							+ float3(1.0f, 0.14f, 0.1f) * (PortTiny * 0.18f)
+							+ float3(0.1f, 1.0f, 0.36f) * (StbdTiny * 0.18f)) * uWingLights;
+
+						float SigmaExt = lerp(0.0035f, 0.108f, LocalDensity) * NearGate * ImcCoreActive;
+						float NearT = exp(-SigmaExt * StepNear);
+						float NearOpac = 1.0f - NearT;
+						float NearW = Transmittance * NearOpac;
+
+						AccumLight += StepCol * NearW;
+						HitDistSum += TNear * NearW;
+						HitWeightSum += NearW;
+						Transmittance *= NearT;
+					}
+				}
+			}
+			else if (uLocalInCloud > 0.05f && SceneDist > 6.0f)
+			{
+				const float FringeCenters[3] = { 12.0f, 36.0f, 84.0f };
+				const float FringeSteps[3] = { 16.0f, 32.0f, 58.0f };
+				[unroll]
+				for (int fi = 0; fi < 3; ++fi)
+				{
+					float DCenter = FringeCenters[fi];
+					float DStep = FringeSteps[fi];
+					float TNear = DCenter + (Jitter - 0.5f) * (DStep * 0.7f);
+					if (TNear < SceneDist && Transmittance > 0.02f)
+					{
+						float3 NearPos = uCameraPos + RdWorld * TNear;
+						float4 NearDet = Detail3DTexture.SampleLevel(TailfinLinearRepeatSampler, TailfinToWeather(NearPos) * (1.0f / 135.0f), 0.0f);
+						float3 FringeCol = lerp(uCloudBaseAmbient * 0.65f, uCloudTopAmbient * 1.02f, NearDet.g)
+							+ DirectSun * (uSunVisibility * 0.28f)
+							+ EvalLightningScatter(NearPos);
+						float NearExt = uLocalInCloud * uLocalInCloud * NearDet.r * 0.012f;
+						float NearT = exp(-NearExt * DStep);
+						float NearW = Transmittance * (1.0f - NearT);
+						AccumLight += FringeCol * NearW;
+						HitDistSum += TNear * NearW;
+						HitWeightSum += NearW;
+						Transmittance *= NearT;
+					}
+				}
+			}
+
+			float PixelAngle = abs(mul(float4(0.0f, 1.0f, 0.0f, 0.0f), PrimaryView.ClipToView).y) * 2.0f * uCloudInvResolution.y;
+			float MaxCoarseStep = clamp(MarchSpan / 14.0f, 380.0f, 1500.0f);
+			float T = TStart;
+			float EmptyRun = 0.0f;
+
+			for (int iter = 0; iter < TAILFIN_MARCH_ITERS; ++iter)
+			{
+				if (T >= TEnd || Transmittance < 0.012f)
+				{
+					break;
+				}
+
+				float Footprint = T * PixelAngle;
+				float FineStep = clamp(max(Footprint * 2.4f, T * 0.0054f), 17.0f, 210.0f) * StrideScale;
+				float CurStep = min(MaxCoarseStep, FineStep * min(4.1f, EmptyRun * 0.8f + 1.0f));
+				float StepLen = min(CurStep, TEnd - T);
+				float TSample = T + StepLen * Jitter;
+				float3 SamplePos = uCameraPos + RdWorld * TSample;
+				float3 Parcel = TailfinToWeather(SamplePos);
+				float Blend = CascadeWeight(Parcel);
+				float4 Field = SampleCascadeField(Parcel, Blend);
+
+				if (Field.r < 0.268f)
+				{
+					float Empty = 1.0f - smoothstep(0.051f, 0.268f, Field.r);
+					float Skip = min(MaxCoarseStep, max(CurStep, Empty * 564.0f + 104.0f));
+					EmptyRun = 2.0f;
+					T += Skip * SkipScale;
+				}
+				else
+				{
+					float DetailLod = max(Footprint, FineStep * 0.18f);
+					float DistFade = 1.0f - smoothstep(76000.0f, 114000.0f, TSample);
+					float FeatherSpan = lerp(15.0f, 154.0f, smoothstep(250.0f, 2450.0f, SceneDist));
+					float DepthFeather = bIsSky ? 1.0f : smoothstep(0.0f, FeatherSpan, SceneDist - TSample);
+					float Dens = CloudMoisture(Parcel, DetailLod, Field) * DistFade * DepthFeather;
+
+					if (Dens > 0.000047f)
+					{
+						if (StepLen > FineStep * 2.0f && Dens > 0.065f)
+						{
+							EmptyRun = 0.0f;
+							continue;
+						}
+						float PathLength = lerp(StepLen, min(StepLen, FineStep), Jitter);
+						EmptyRun = 0.0f;
+						float4 Light = CloudLocalLight(Parcel, Blend, DetailLod, LightJitter, Dens, Field);
+						float3 ScatterCol = CloudRadiance(Phase, Light, Field, DirectSun, Dens) + EvalLightningScatter(SamplePos);
+						float IntoLimb = smoothstep(18000.0f, 102000.0f, TSample);
+						float OpticalPath = uAerialExtinction * TSample;
+						float Rayleigh = exp(-(RoY + max(0.0f, Parcel.y)) / 16400.0f);
+						float3 Extinction = float3(0.43f, 0.75f, 1.48f) * Rayleigh + Aerosol + IntoLimb * 1.18f;
+						float3 Transmission = exp(-Extinction * OpticalPath);
+						float3 Inscatter = lerp(NearTint, HorizonTint, IntoLimb);
+						float3 FinalScatter = lerp(Inscatter, ScatterCol, Transmission);
+
+						float StepTrans = exp(-Dens * PathLength * uCloudSigma);
+						float StepOpac = 1.0f - StepTrans;
+						float ContribW = Transmittance * StepOpac;
+
+						AccumLight += FinalScatter * ContribW;
+						HitDistSum += TSample * ContribW;
+						HitWeightSum += ContribW;
+						Transmittance *= StepTrans;
+					}
+					else
+					{
+						EmptyRun += 1.0f;
+					}
+					T += CurStep;
+				}
+			}
+
+			FinalT = Transmittance;
+			float CloudOpac = 1.0f - FinalT;
+			HasCloud = smoothstep(0.003f, 0.05f, CloudOpac);
+			if (HitWeightSum > 0.002f)
+			{
+				float RawHitKm = clamp(HitDistSum / HitWeightSum, 6.0f, TAILFIN_MAX_CLOUD_DIST) * 0.001f;
+				float HitTrust = smoothstep(0.06f, 0.45f, CloudOpac);
+				HitDistKm = lerp(SlabHitKm, RawHitKm, HitTrust);
+			}
+		}
+
+		float AirStart = (RoY > SlabMax) ? TStart : 0.0f;
+		float AirExit = (RdY > 0.0f) ? TEnd : TAILFIN_MAX_CLOUD_DIST;
+		float Front = lerp(min(SceneDist, 51000.0f), HitDistKm * 1000.0f, 1.0f - FinalT);
+		float AirEnd = min(AirExit, min(SceneDist, min(Front, 51000.0f)));
+		if (AirEnd > AirStart + 240.0f && uImcCoreStrength < 0.05f)
+		{
+			float B = SamplingTexture.SampleLevel(TailfinPointRepeatSampler, SvPosition.yx / 64.0f, 0.0f).b;
+			float ShaftPhase = frac(B + uTemporalJitter * 0.618034f);
+			float4 Air = EvalCloudShafts(RdWorld, AirStart, AirEnd, ShaftPhase);
+			AccumLight = AccumLight * Air.a + Air.rgb;
+			FinalT *= Air.a;
+		}
+	}
+
+	OutCloud = float4(AccumLight, FinalT);
+	OutMeta = float4(HitDistKm, LogSceneDist, HasCloud, 1.0f);
+}
