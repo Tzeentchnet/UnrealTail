@@ -36,6 +36,24 @@ See the [plugin audit and feature comparison](docs/Plugin_Audit.md) for source c
 | :---: | :---: | :---: |
 | ![Volumetric Lightning Strike](docs/images/15_lightning_strike.png) | ![Cockpit Windscreen Rain Overcast](docs/images/16_cockpit_rain_overcast.png) | ![Cockpit Windscreen Rain Thunderstorm](docs/images/17_cockpit_rain_thunderstorm.png) |
 
+### Cloud sampling comparison
+
+Both images show frame 40 of the same Golden Cumulus flight at 1,920 × 1,080. Click either image for the original PNG. To inspect the sunlit cloud edge, open [the comparison slider](docs/cloud-comparison.html) in a browser from a local checkout.
+
+| Full sampling · `r.Tailfin.Interleave 0` | Interleaved · `r.Tailfin.Interleave 1` |
+| :---: | :---: |
+| [![Full sampling over the mountains](docs/images/21_clouds_full.png)](docs/images/21_clouds_full.png) | [![Same view with alternating cloud columns](docs/images/22_clouds_interleaved.png)](docs/images/22_clouds_interleaved.png) |
+| 1,421 columns every frame | 711 columns here, alternating with 710 on stable frames |
+
+Interleaving cut **median GPU time for the three Tailfin passes by 40%** in this test. The timings come from six stationary samples per mode before the flight on UE 5.8.4, D3D12 and an RTX 5070.
+
+| Median GPU time | Full | Interleaved | Reduction |
+| --- | ---: | ---: | ---: |
+| Cloud raymarch | 2.504 ms | 1.406 ms | 44% |
+| Raymarch + resolve + composite | 2.735 ms | 1.646 ms | 40% |
+
+Interleaving is experimental and off by default. The test raised `MaxCloudRawLongEdge` to 1920 at the default 0.74 scale. The default cap at 16:9 falls below the activation threshold. See the [audit](docs/Plugin_Audit.md#alternating-cloud-columns) for image differences, timing spikes and reproduction steps.
+
 ### Split-Screen Weather
 
 Both players share the same `OvercastRain` preset. Player one (top) flies in cloud at 4,400 m with rain on the windscreen. Player two (bottom) sees the cloud tops through dry glass at 9,000 m.

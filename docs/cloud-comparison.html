@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cloud sampling comparison · UnrealTail</title>
+<style>
+  * { box-sizing: border-box }
+  body { background: #10151d; color: #f4f6fa; margin: 0; font: 16px/1.5 system-ui, sans-serif }
+  main { width: min(94%, 1320px, 123vh); margin: 3vh auto }
+  header, .legend { display: flex; justify-content: space-between; align-items: center; gap: .6rem; flex-wrap: wrap }
+  h1 { font-size: clamp(1.4rem, 3vw, 2rem); letter-spacing: -.025em; margin: 0 }
+  p { color: #b9c5d6; margin: .6rem 0; font-size: .92rem }
+  strong { color: #ffd495 }
+  button { cursor: pointer; color: inherit; background: #222d3c; font: inherit; padding: .35em .85em;
+           border: 1px solid #52637b; border-radius: .4em }
+  button[aria-pressed=true] { background: #ffd495; color: #10151d }
+  .legend { margin: 1.1rem 0 .45rem; font-weight: 600; font-size: clamp(.8rem, 2vw, 1rem) }
+  a { color: inherit; text-underline-offset: .22em; text-decoration-color: #62738d }
+  .view { --split: 50%; position: relative; aspect-ratio: 16/9; overflow: hidden; background: #202a38 }
+  .view:focus-within { outline: 2px solid #ffd495; outline-offset: 3px }
+  .layer, input { position: absolute; inset: 0 }
+  img { position: absolute; width: 100%; height: 100% }
+  .detail img { width: 400%; height: 400%; left: -62.5%; top: -102%; image-rendering: pixelated }
+  .full { clip-path: inset(0 calc(100% - var(--split)) 0 0) }
+  .divider { position: absolute; left: var(--split); top: 0; bottom: 0; width: 2px;
+             background: white; box-shadow: 0 0 4px #0008; transform: translateX(-50%) }
+  .divider::after { content: "↔"; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+                    border-radius: 50%; background: white; color: #10151d; font: 24px/40px system-ui;
+                    width: 40px; text-align: center; box-shadow: 0 2px 10px #0005 }
+  input { appearance: none; cursor: ew-resize; width: 100%; height: 100%; opacity: 0; margin: 0 }
+  input::-webkit-slider-thumb { appearance: none; width: 1px; height: 100% }
+  input::-moz-range-thumb { width: 1px; height: 100% }
+  table { width: 100%; margin-top: 1rem; border-collapse: collapse; font-variant-numeric: tabular-nums }
+  td, th { text-align: right; padding: .45rem 0 .45rem .5rem; border-bottom: 1px solid #334055 }
+  td { white-space: nowrap }
+  th:first-child { text-align: left; padding-left: 0 }
+  @media (max-width: 560px) { table { font-size: .8rem } }
+</style>
+<main>
+  <header>
+    <h1>Golden Cumulus · Frame 40</h1>
+    <button id="zoom" aria-pressed="false">4× cloud detail</button>
+  </header>
+  <p>Drag the divider or use the arrow keys. Home shows interleaved sampling and End shows full sampling.</p>
+  <div class="legend">
+    <a href="images/21_clouds_full.png">Full · 1,421 columns</a>
+    <a href="images/22_clouds_interleaved.png">Interleaved · 711 columns</a>
+  </div>
+  <div class="view" id="view">
+    <div class="layer"><img src="images/22_clouds_interleaved.png" alt="Alternating columns over a mountain ridge"></div>
+    <div class="layer full"><img src="images/21_clouds_full.png" alt="Full sampling of the same sunlit clouds"></div>
+    <div class="divider" aria-hidden="true"></div>
+    <input type="range" id="split" min="0" max="100" value="50" aria-label="Percentage of full sampling visible">
+  </div>
+  <p>1,920 × 1,080 at 1,800 m. The mean absolute RGB difference for this pair is 0.367 on a scale of 0–255.</p>
+  <table>
+    <thead><tr><th>Median GPU time</th><th>Full</th><th>Interleaved</th><th>Saving</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">Raymarch</th><td>2.504 ms</td><td>1.406 ms</td><td>44%</td></tr>
+      <tr><th scope="row">Raymarch + resolve + composite</th><td>2.735 ms</td><td>1.646 ms</td><td><strong>40%</strong></td></tr>
+    </tbody>
+  </table>
+  <p>UE 5.8.4 · D3D12 · RTX 5070 · Six stationary samples per mode before the flight.
+    The slowest samples took 4.358 ms (full) and 4.533 ms (interleaved).</p>
+</main>
+<script>
+  const view = document.getElementById('view');
+  const split = document.getElementById('split');
+  const zoom = document.getElementById('zoom');
+  function updateSplit() {
+    view.style.setProperty('--split', split.value + '%');
+    view.querySelector('.divider').hidden = split.value === '0' || split.value === '100';
+  }
+  split.addEventListener('input', updateSplit);
+  updateSplit();
+  zoom.addEventListener('click', () => {
+    zoom.setAttribute('aria-pressed', view.classList.toggle('detail'));
+    split.focus({preventScroll: true});
+  });
+</script>
+</html>

@@ -69,6 +69,8 @@ The last two rows sum both views with the same frozen camera poses, wind and str
 
 ### Alternating cloud columns
 
+Compare the [full](images/21_clouds_full.png) and [interleaved](images/22_clouds_interleaved.png) PNGs [side by side](../README.md#cloud-sampling-comparison) or open the [slider](cloud-comparison.html) locally. Both show `column_040.png` from the first pair of runs, just before the turn. The camera was at 1,800 m with a 90° FOV and jitter sample 32. The two images differ by 0.367 levels on average across all 8-bit RGB channels. The 95th percentile absolute difference is 2. Look along the lit cloud edges on the left.
+
 The experiment is off by default. With `r.Tailfin.Interleave 1`, the [view extension](../Plugins/TailfinAtmosphere/Source/TailfinAtmosphere/Private/TailfinAtmosphereViewExtension.cpp) can march even and odd columns on successive frames. Each view uses its own sample index. The [sampling grid](../Plugins/TailfinAtmosphere/Source/TailfinAtmosphere/Private/TailfinCloudHistory.h) packs color and metadata together at half width. At an odd width the even pass gets the extra column. The resolve still writes a full color and distance pair, so changing sampling mode preserves the view’s history.
 
 The raw grid must contain at least 1,048,576 pixels. At 16:9, the default cap gives 1,280 × 720 and leaves full sampling active. A view needs valid history from the preceding frame, unchanged FOV, a turn below 0.001 radians and travel of at most 10 m since that frame. Lightning, a strobe pulse, local cloud contact above 0.05 or IMC core strength above 0.05 keeps full sampling active through the following frame. The dense IMC shortcut still takes priority.

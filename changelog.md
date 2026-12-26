@@ -4,7 +4,7 @@
 
 ### Added
 
-- Experimental cloud column interleaving for stable views with at least 1,048,576 raw pixels. Enable it with `r.Tailfin.Interleave 1`. It defaults to off and restores full sampling during turns, camera cuts, lightning and nearby fog.
+- Experimental cloud column interleaving for stable views with at least 1,048,576 raw pixels. Enable it with `r.Tailfin.Interleave 1`. It defaults to off and restores full sampling during turns, camera cuts, lightning and nearby fog. [Compare the screenshots and GPU timings](README.md#cloud-sampling-comparison).
 - Eight `Tailfin.Rendering` automation tests and repeatable [offscreen capture checks](docs/Plugin_Audit.md#how-to-check-changes) for multi-world rendering, split screen, weather transitions and GPU performance.
 - A [UE 5.9 porting assessment](docs/UE59_Port_Guide.md). The project still targets UE 5.8.
 
