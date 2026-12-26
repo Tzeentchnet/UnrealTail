@@ -2,6 +2,8 @@
 
 This document explains the rendering, simulation, and shader architecture of **`felixpy/tailfin`**'s sky, weather, and volumetric cloud system (`src/atmosphere/` and `src/config/weather.presets.ts`).
 
+This describes the design used for the initial port. The [plugin audit](Plugin_Audit.md#upstream-feature-comparison) compares the UE implementation with a pinned upstream revision, including changes to cloud motion, lighting and sampling.
+
 ---
 
 ## 1. High-Level Pipeline
@@ -51,7 +53,7 @@ Solar elevation is clamped to `[-12°, +65°]` (`SOLAR_MIN_DEG = -12`, `SOLAR_MA
 | ![Dawn](images/07_tod_dawn.png) | ![Midday](images/08_tod_midday.png) | ![Sunset](images/09_tod_sunset.png) | ![Dusk](images/10_tod_dusk.png) | ![Night](images/11_tod_night.png) |
 
 ### 2.2 Weather Presets (`WEATHER_STYLES`)
-All 6 weather presets smoothly interpolate via `blendWeatherStyleInPlace` (`blend = 1 - exp(-dt * 3.4)`):
+Changing presets copies the selected style immediately. `blendWeatherStyleInPlace` then smooths changes within the style, such as the coverage-dependent cloud top, using `blend = 1 - exp(-dt * 3.4)`.
 
 | Parameter | `sky-clear` (SKC) | `golden-cumulus` (VFR) | `clear-alpine` (CAVOK) | `overcast-rain` (MVFR) | `thunderstorm` (CB) | `imc-storm` (IFR) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |

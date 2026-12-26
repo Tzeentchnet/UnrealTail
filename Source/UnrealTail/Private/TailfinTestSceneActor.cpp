@@ -5,11 +5,13 @@
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
 #include "Components/SkyAtmosphereComponent.h"
+#include "Components/PointLightComponent.h"
 #include "Engine/PostProcessVolume.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/PlatformFileManager.h"
+#include "Kismet/GameplayStatics.h"
 #include "Materials/MaterialInterface.h"
 #include "Misc/CommandLine.h"
 #include "Misc/Paths.h"
@@ -121,18 +123,38 @@ void ATailfinTestSceneActor::BeginPlay()
 	EnsureSceneActors();
 	SetCockpitFrameVisible(bEnableCockpitFrameInEditor);
 
-	if (FParse::Param(FCommandLine::Get(), TEXT("CaptureTailfinScreenshots")))
+	const bool bFrames = FParse::Param(FCommandLine::Get(), TEXT("CaptureTailfinFrames"));
+	const bool bAudit = bFrames || FParse::Param(FCommandLine::Get(), TEXT("CaptureTailfinAudit"));
+	if (bAudit || FParse::Param(FCommandLine::Get(), TEXT("CaptureTailfinScreenshots")))
 	{
 		if (!FParse::Value(FCommandLine::Get(), TEXT("ScreenshotDir="), ScreenshotOutputDir))
 		{
-			ScreenshotOutputDir = TEXT("E:/tests/UnrealTail_Atmosphere_20261218");
+			ScreenshotOutputDir = bAudit
+				? FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("AuditCaptures") / FDateTime::Now().ToString())
+				: TEXT("E:/tests/UnrealTail_Atmosphere_20261218");
 		}
 		ScreenshotOutputDir = ScreenshotOutputDir.TrimQuotes();
 		FPaths::NormalizeDirectoryName(ScreenshotOutputDir);
 		IPlatformFile& PlatformFile = FPlatformFileManager::Get().GetPlatformFile();
 		PlatformFile.CreateDirectoryTree(*ScreenshotOutputDir);
 
-		BuildShotList();
+		if (bFrames)
+		{
+			FTailfinTestShot Clear;
+			Clear.WeatherPreset = ETailfinWeatherPreset::SkyClear;
+			Shots.Add(Clear);
+			ApplyShot(0);
+			// UE draws loading frames before the first game tick. Publish the clear
+			// snapshot now so those draws cannot prewarm the map's default clouds.
+			if (AtmosphereActor)
+			{
+				AtmosphereActor->Tick(0.0f);
+			}
+			CapturePhase = ECapturePhase::FrameAudit;
+			return;
+		}
+
+		BuildShotList(bAudit);
 		if (Shots.Num() > 0)
 		{
 			CurrentShotIndex = 0;
@@ -145,6 +167,12 @@ void ATailfinTestSceneActor::BeginPlay()
 void ATailfinTestSceneActor::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+
+	if (CapturePhase == ECapturePhase::FrameAudit)
+	{
+		TickFrameAudit();
+		return;
+	}
 
 	if (CapturePhase == ECapturePhase::Idle || CapturePhase == ECapturePhase::Done)
 	{
@@ -168,7 +196,13 @@ void ATailfinTestSceneActor::Tick(float DeltaSeconds)
 		{
 			if (Shot.bTriggerLightning && AtmosphereActor)
 			{
+				// ForceStrike submits its own snapshot. Hold that instant while the mesh reaches
+				// the renderer, even if the first draw takes longer than the flash itself.
+				bResumeAtmosphereTick = AtmosphereActor->IsActorTickEnabled();
+				AtmosphereActor->SetActorTickEnabled(false);
 				AtmosphereActor->TriggerLightningStrike(Shot.LightningSeedId);
+				UE_LOG(LogTemp, Display, TEXT("Tailfin strike %d, light at %s, mesh visible %d"), Shot.LightningSeedId,
+					*AtmosphereActor->LightningPointLight->GetComponentLocation().ToString(), AtmosphereActor->LightningBoltMesh->IsVisible());
 				CapturePhase = ECapturePhase::LightningReady;
 				FramesInPhase = 0;
 				SecondsInPhase = 0.0f;
@@ -185,7 +219,7 @@ void ATailfinTestSceneActor::Tick(float DeltaSeconds)
 	}
 	else if (CapturePhase == ECapturePhase::LightningReady)
 	{
-		if (FramesInPhase >= 1)
+		if (FramesInPhase >= 4)
 		{
 			const FTailfinTestShot& Shot = Shots[CurrentShotIndex];
 			const FString FullPath = FPaths::Combine(ScreenshotOutputDir, Shot.FileName);
@@ -199,6 +233,11 @@ void ATailfinTestSceneActor::Tick(float DeltaSeconds)
 	{
 		if (!FScreenshotRequest::IsScreenshotRequested() && FramesInPhase >= 3)
 		{
+			if (bResumeAtmosphereTick && AtmosphereActor)
+			{
+				AtmosphereActor->SetActorTickEnabled(true);
+				bResumeAtmosphereTick = false;
+			}
 			++CurrentShotIndex;
 			if (CurrentShotIndex < Shots.Num())
 			{
@@ -442,7 +481,7 @@ void ATailfinTestSceneActor::EnsureSceneActors()
 	}
 }
 
-void ATailfinTestSceneActor::BuildShotList()
+void ATailfinTestSceneActor::BuildShotList(bool bAudit)
 {
 	Shots.Empty();
 
@@ -495,6 +534,35 @@ void ATailfinTestSceneActor::BuildShotList()
 		Shots.Add(S);
 	};
 
+	if (bAudit)
+	{
+		// Seed zero is almost directly ahead. Keep the camera fixed for both strikes.
+		FTailfinTestShot Strike;
+		Strike.FileName = TEXT("01_strike_reference.png");
+		Strike.WeatherPreset = ETailfinWeatherPreset::Thunderstorm;
+		Strike.SunElevationDeg = -4.5f;
+		Strike.CameraAltMeters = 1400.0f;
+		Strike.CameraAzimuthDeg = 225.0f;
+		Strike.bTriggerLightning = true;
+		Shots.Add(Strike);
+		Strike.FileName = TEXT("02_strike_transformed.png");
+		Strike.bTransformAtmosphere = true;
+		Shots.Add(Strike);
+
+		FTailfinTestShot Split;
+		Split.FileName = TEXT("03_split_inside_below.png");
+		Split.WeatherPreset = ETailfinWeatherPreset::OvercastRain;
+		Split.CloudCoverage = 0.85f;
+		Split.bCockpitMode = true;
+		Split.CameraAltMeters = 4400.0f;
+		Split.SecondCameraAltMeters = 1200.0f;
+		Shots.Add(Split);
+		Split.FileName = TEXT("04_split_inside_above.png");
+		Split.SecondCameraAltMeters = 9000.0f;
+		Shots.Add(Split);
+		return;
+	}
+
 	// 1-6: Weather Presets
 	AddShot(TEXT("01_weather_sky_clear.png"),      ETailfinWeatherPreset::SkyClear,      false, ETailfinTimeOfDayPreset::Midday, 14.0f, 245.0f, 0.50f, true, true, false, false, false, false, 0, 1800.0f, 2.0f, 235.0f, 0.0f, false, 20, 0.4f);
 	AddShot(TEXT("02_weather_golden_cumulus.png"), ETailfinWeatherPreset::GoldenCumulus, false, ETailfinTimeOfDayPreset::Sunset, 10.0f, 245.0f, 0.55f, true, true, false, false, false, false, 0, 1800.0f, 3.0f, 235.0f, 0.0f, false, 28, 0.6f);
@@ -533,6 +601,38 @@ void ATailfinTestSceneActor::ApplyShot(int32 Index)
 	const FTailfinTestShot& Shot = Shots[Index];
 	FramesInPhase = 0;
 	SecondsInPhase = 0.0f;
+
+	if (Shot.SecondCameraAltMeters > 0.0f)
+	{
+		const bool bCutOnly = SecondCamera != nullptr;
+		APlayerController* Player = bCutOnly ? UGameplayStatics::GetPlayerController(this, 1) : UGameplayStatics::CreatePlayer(this);
+		if (!SecondCamera)
+		{
+			SecondCamera = GetWorld()->SpawnActor<ACameraActor>();
+		}
+		if (!Player || !SecondCamera)
+		{
+			UE_LOG(LogTemp, Error, TEXT("Tailfin audit requires a second local player and camera."));
+			FPlatformMisc::RequestExitWithStatus(false, 1);
+			return;
+		}
+		const FVector Direction = TailfinMath::TailfinDirToUE(FTailfinSkyPaletteMath::ComputeSunDirection(0, Shot.CameraAzimuthDeg));
+		const FRotator Rotation(-Shot.CameraPitchDeg, Direction.Rotation().Yaw + 180.0, 0);
+		SecondCamera->GetCameraComponent()->bConstrainAspectRatio = false;
+		SecondCamera->GetCameraComponent()->SetFieldOfView(90);
+		SecondCamera->SetActorLocationAndRotation(FVector(0, 0, Shot.SecondCameraAltMeters * 100.0), Rotation);
+		Player->SetViewTarget(SecondCamera);
+		Player->SetControlRotation(Rotation);
+		if (Player->PlayerCameraManager)
+		{
+			Player->PlayerCameraManager->SetGameCameraCutThisFrame();
+		}
+		// The second capture changes only player two. Preserve player one's history and glass.
+		if (bCutOnly)
+		{
+			return;
+		}
+	}
 
 	FRotator CamRot;
 	if (Shot.bAimAtMoon)
@@ -585,6 +685,14 @@ void ATailfinTestSceneActor::ApplyShot(int32 Index)
 
 	if (AtmosphereActor)
 	{
+		if (Shot.bTransformAtmosphere)
+		{
+			AtmosphereActor->SetActorLocationAndRotation(FVector(100000, 0, 0), FRotator(15, 70, 20));
+		}
+		else if (Shot.SecondCameraAltMeters > 0.0f)
+		{
+			AtmosphereActor->SetActorTransform(FTransform::Identity);
+		}
 		const FVector HorizFwdUE = FRotator(0.0f, CamRot.Yaw + Shot.AircraftHeadingOffsetDeg, 0.0f).Vector();
 		AtmosphereActor->bCloudsVisible = Shot.bCloudsVisible;
 		AtmosphereActor->CloudCoverage = Shot.CloudCoverage;

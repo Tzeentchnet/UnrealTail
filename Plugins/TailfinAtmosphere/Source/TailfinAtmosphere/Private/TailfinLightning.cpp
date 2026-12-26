@@ -253,6 +253,8 @@ void FTailfinLightningState::UpdateProceduralMesh(
 	TArray<FColor> Colors;
 
 	const FVector3f Offset = ActiveCell.Center - CameraPosTF;
+	const FTransform& MeshToWorld = MeshComp->GetComponentTransform();
+	const FVector CamUE = TailfinMath::TailfinMetersToUE(CameraPosTF);
 	constexpr int32 MaxSegments = 2400;
 	int32 SegmentCount = 0;
 
@@ -295,16 +297,15 @@ void FTailfinLightningState::UpdateProceduralMesh(
 			const float HalfWidthM = FMath::Max(0.65f, (0.44f + 0.88f * P1.Energy) * FMath::Pow(ActiveCell.Range / Dist, 0.48f)) * 2.2f;
 			const FVector U0 = TailfinMath::TailfinMetersToUE(W0);
 			const FVector U1 = TailfinMath::TailfinMetersToUE(W1);
-			const FVector CamUE = TailfinMath::TailfinMetersToUE(CameraPosTF);
 			const FVector SegDir = (U1 - U0).GetSafeNormal();
 			const FVector ToCam = (CamUE - U0).GetSafeNormal();
 			const FVector Side = FVector::CrossProduct(SegDir, ToCam).GetSafeNormal() * (HalfWidthM * 100.0f);
 
 			const int32 BaseIdx = Vertices.Num();
-			Vertices.Add(U0 - Side);
-			Vertices.Add(U0 + Side);
-			Vertices.Add(U1 - Side);
-			Vertices.Add(U1 + Side);
+			Vertices.Add(MeshToWorld.InverseTransformPosition(U0 - Side));
+			Vertices.Add(MeshToWorld.InverseTransformPosition(U0 + Side));
+			Vertices.Add(MeshToWorld.InverseTransformPosition(U1 - Side));
+			Vertices.Add(MeshToWorld.InverseTransformPosition(U1 + Side));
 
 			Triangles.Add(BaseIdx + 0);
 			Triangles.Add(BaseIdx + 1);
@@ -313,10 +314,12 @@ void FTailfinLightningState::UpdateProceduralMesh(
 			Triangles.Add(BaseIdx + 1);
 			Triangles.Add(BaseIdx + 3);
 
-			Normals.Add(ToCam);
-			Normals.Add(ToCam);
-			Normals.Add(ToCam);
-			Normals.Add(ToCam);
+			// World to local normals use the transpose of the local-to-world linear transform.
+			const FVector LocalNormal = (MeshToWorld.InverseTransformVectorNoScale(ToCam) * MeshToWorld.GetScale3D()).GetSafeNormal();
+			Normals.Add(LocalNormal);
+			Normals.Add(LocalNormal);
+			Normals.Add(LocalNormal);
+			Normals.Add(LocalNormal);
 
 			UVs.Add(FVector2D(0.0, 0.0));
 			UVs.Add(FVector2D(1.0, 0.0));

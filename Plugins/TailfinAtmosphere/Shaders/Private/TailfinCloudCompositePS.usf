@@ -270,7 +270,7 @@ float4 MainPS(noperspective float4 UVAndScreenPos : TEXCOORD0, float4 SvPosition
 		float4 Upsampled = ResolvedCloudTexture.SampleLevel(TailfinLinearClampSampler, ScreenUV, 0.0f);
 		float3 CrispCloudRgb = max(float3(0.0f, 0.0f, 0.0f), Upsampled.rgb);
 
-		float CloudMask = smoothstep(2.5f, 5.8f, SceneDist);
+		float CloudMask = smoothstep(TAILFIN_CLOUD_FADE_START_M, 5.8f, SceneDist);
 		float FinalT = lerp(1.0f, saturate(Upsampled.a), CloudMask);
 		OutRgb = OutRgb * FinalT + CrispCloudRgb * CloudMask;
 

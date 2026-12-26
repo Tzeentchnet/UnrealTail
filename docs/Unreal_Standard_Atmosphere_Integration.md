@@ -40,9 +40,12 @@ UE BasePass + Lights + USkyAtmosphere + UExponentialHeightFog
    │
    ▼  SceneColor + SceneDepth (BeforeDOF)
 FTailfinAtmosphereViewExtension
-   ├─ Compute: BakeNearField / BakeFarField / BakeNearLight / BakeFarLight
-   ├─ Pixel:   TailfinCloudRaymarchPS  (raw cloud + meta)
-   ├─ Pixel:   TailfinCloudResolvePS   (Catmull-Rom + Karis YCoCg temporal resolve)
+   ├─ Clear sky goes directly to the composite
+   ├─ Dense IMC runs only the near march before the composite
+   ├─ Other cloudy views run the full pipeline
+   │  ├─ Compute: BakeNearField / BakeFarField / BakeNearLight / BakeFarLight
+   │  ├─ Pixel:   TailfinCloudRaymarchPS  (raw cloud + meta)
+   │  └─ Pixel:   TailfinCloudResolvePS   (Catmull-Rom + Karis YCoCg temporal resolve)
    └─ Pixel:   TailfinCloudCompositePS (Sky? -> Aerial? -> Clouds -> Vapor -> Corona -> Windscreen Rain)
    │
    ▼
@@ -88,11 +91,11 @@ When using **Mode A** or **Mode B**, align Unreal's planetary geometry with Tail
 - **Remove or disable any separate `ADirectionalLight` actor** from the level; otherwise two directional lights will illuminate the world and compete for Atmosphere Sun Light Index `0`.
 
 **Daylight Attenuation & Cloud Shadows**:
-`ATailfinAtmosphereActor` evaluates `NoiseRes.AircraftLightTransmission(CpuParams, CamPosTF, KeyDirTF)` and scales `SunDirectionalLight->Intensity` by `ImcSunAtten` (`FMath::Min(Transmission, 1.0f - LocalInCloudSmooth * 0.88f)`), automatically dimming scene sunlight when the camera enters clouds or storm decks.
+`ATailfinAtmosphereActor` evaluates `AircraftLightTransmission` at the primary camera and scales `SunDirectionalLight->Intensity` by `FMath::Min(Transmission, 1.0f - LocalInCloudSmooth * 0.88f)`. This dims sunlight across the entire world when the primary camera enters clouds. In split screen, secondary views calculate their own sky colors, cloud contact and cockpit effects while sharing the same directional light and SkyLight.
 
 **Night / Moonlight Behavior (`SunElevationDeg < -4.0°`)**:
 In `ATailfinAtmosphereActor::StepAtmosphere`:
-- For `SunElevationDeg` between `-11°` and `-4°`, `Moonlight = 1.0 - SmoothStep(SunElevationDeg, -11, -4)` smoothly transitions `KeyDirTF` to `TailfinConstants::GetMoonDirectionTF()` (`(-0.53, 0.29, -0.795)` normalized in Tailfin space, ~`+16.8°` elevation) and sets `SunDirectionalLight` to `FLinearColor(0.52, 0.68, 1.0)` at `0.41 * Moonlight * ImcSunAtten * SunVisibility` lux.
+- Below `-4°` sun elevation, `KeyDirTF` switches directly to `TailfinConstants::GetMoonDirectionTF()` (`(-0.53, 0.29, -0.795)` normalized in Tailfin space, ~`+16.8°` elevation). `Moonlight = 1.0 - SmoothStep(SunElevationDeg, -11, -4)` ramps the intensity to full moonlight at `-11°`. The directional light uses `FLinearColor(0.52, 0.68, 1.0)` at `0.41 * Moonlight * ImcSunAtten * SunVisibility` lux.
 - **Hybrid Mode A Caveat**: Because `SunDirectionalLight` has `bAtmosphereSunLight = true`, rotating it above the horizon along `MoonDirTF` at night causes UE's `USkyAtmosphereComponent` to evaluate a low-intensity blue daytime sky along the moon vector if `bEnableTailfinSkyDome = false`. In Mode A with night transitions, either keep `bEnableTailfinSkyDome = true` at night (`SunElevationDeg < -3°`), or split the moon onto a second `UDirectionalLightComponent` with `AtmosphereSunLightIndex = 1` / `bAtmosphereSunLight = false`.
 
 ![Night Sky and Moonlit Volumetric Clouds](images/11_tod_night.png)
@@ -156,7 +159,7 @@ For large-world flights or world-origin rebasing:
 
 ### Recipe 2: Runtime Switching via C++ or Blueprint
 ```cpp
-// Switch weather preset (exponential blend over time; or call SetWeatherPreset for immediate transition)
+// Switch the weather style immediately. Local cloud and windscreen effects update on tick.
 AtmosphereActor->SetWeatherPreset(ETailfinWeatherPreset::Thunderstorm);
 AtmosphereActor->CloudCoverage = 0.72f;
 
@@ -190,5 +193,5 @@ AtmosphereActor->AircraftVelocityUE = FVector(10800.0, 0.0, 0.0); // 108 m/s alo
 | **Two overlapping cloud layers** | Level still contains UE's `AVolumetricCloud`. | Delete or hide `AVolumetricCloud`. |
 | **Scene is way too dark or blown out white** | Physical camera exposure (`EV100 ~ 15`) applied to `SunDirectionalLight` (`Intensity ~ 3.5`). | Use `PostProcessVolume` with `AEM_Manual`, `AutoExposureBias = 0.0`, `AutoExposureApplyPhysicalCameraExposure = false` (or adjust EV100 range). |
 | **Bright blue horizon at night in Hybrid Mode A** | `SunDirectionalLight` flips to `MoonDirTF` (`+16.8°` elevation) when `SunElevationDeg < -4°`, driving `USkyAtmosphereComponent`. | Enable `bEnableTailfinSkyDome = true` for night scenes, or separate moonlight from `bAtmosphereSunLight`. |
-| **`SceneCapture2D` / Planar Reflection lacks Tailfin clouds** | `FTailfinAtmosphereViewExtension` intentionally skips `bIsSceneCapture`, `bIsReflectionCapture`, and `bIsPlanarReflection`. | Capture from the main perspective view (`FScreenshotRequest::RequestScreenshot`), or remove the `bIsSceneCapture` guard if you specifically need clouds in a capture target. |
+| **`SceneCapture2D` / Planar Reflection lacks Tailfin clouds** | `FTailfinAtmosphereViewExtension` intentionally skips `bIsSceneCapture`, `bIsReflectionCapture`, and `bIsPlanarReflection`. | Capture from the main perspective view (`FScreenshotRequest::RequestScreenshot`). Enabling additional views requires [isolating their temporal history](Plugin_Audit.md#findings-and-verification). |
 | **Windscreen rain droplets don't appear** | `bCockpitMode` is `false`, `Wetness <= 0.008`, or solid geometry is closer than `2.4 m` (`GlassDistMask = smoothstep(1.6, 2.4, SceneDist)`). | Set `bCockpitMode = true` in a rainy preset (`OvercastRain`, `Thunderstorm`, `ImcStorm`), tick for ~2 seconds so `Wetness` builds, and keep the windscreen area unobstructed past `2.4 m`. |

@@ -18,7 +18,7 @@ bool UTailfinAtmosphereSubsystem::ShouldCreateSubsystem(UObject* Outer) const
 void UTailfinAtmosphereSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
 	Super::Initialize(Collection);
-	ViewExtension = FSceneViewExtensions::NewExtension<FTailfinAtmosphereViewExtension>();
+	ViewExtension = FSceneViewExtensions::NewExtension<FTailfinAtmosphereViewExtension>(GetWorld());
 }
 
 void UTailfinAtmosphereSubsystem::Deinitialize()

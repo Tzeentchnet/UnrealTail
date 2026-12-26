@@ -251,10 +251,90 @@ float4 EvalCloudShafts(float3 Rd, float Start, float End, float Phase)
 	return Result;
 }
 
+void MarchImc(float3 RdWorld, float SceneDist, float3 DirectSun, float Jitter,
+	inout float3 AccumLight, inout float Transmittance, inout float HitDistSum, inout float HitWeightSum)
+{
+	const int IMC_STEPS = 18;
+	const float InvImcSteps = 1.0f / float(IMC_STEPS);
+	const float ImcSpan = 210.0f;
+	float3 StormLightDir = normalize(float3(0.34f, 0.84f, -0.42f));
+	float ShaftBias = saturate(dot(RdWorld, StormLightDir) * 0.5f + 0.5f);
+
+	for (int i = 0; i < IMC_STEPS; ++i)
+	{
+		float F0 = float(i) * InvImcSteps;
+		float F1 = float(i + 1) * InvImcSteps;
+		float C0 = F0 * 0.2f + F0 * F0 * 0.8f;
+		float C1 = F1 * 0.2f + F1 * F1 * 0.8f;
+
+		float T0 = uImcNearStart + ImcSpan * C0;
+		float T1 = uImcNearStart + ImcSpan * C1;
+		float SegmentEnd = min(T1, SceneDist);
+		float TNear = lerp(T0, SegmentEnd, Jitter);
+		float StepNear = SegmentEnd - T0;
+
+		if (T0 < SceneDist && Transmittance > 0.0022f)
+		{
+			float3 NearPos = uCameraPos + RdWorld * TNear;
+			float3 AdvPos = TailfinToWeather(NearPos);
+			float RelNear = TNear - uImcNearStart;
+
+			float4 CellS = Noise3DTexture.SampleLevel(TailfinLinearRepeatSampler, AdvPos * (1.0f / 560.0f), 0.0f);
+			float4 MidDet = Detail3DTexture.SampleLevel(TailfinLinearRepeatSampler, AdvPos * (1.0f / 125.0f), 0.0f);
+
+			float MacroShaft = smoothstep(0.24f, 0.76f, CellS.r * 0.64f + CellS.g * 0.36f);
+			float MidRoll = MidDet.r * 0.56f + MidDet.g * 0.28f + MidDet.a * 0.16f;
+			float RawSwirl = MacroShaft * 0.48f + MidRoll * 0.52f;
+
+			float NearGate = smoothstep(uImcNearStart, uImcNearStart + 10.5f, TNear);
+			float BillowWall = smoothstep(0.44f, 0.66f, RawSwirl);
+			float FarCoreLock = smoothstep(92.0f, 175.0f, RelNear) * 0.92f;
+			float LocalDensity = max(BillowWall, FarCoreLock) * NearGate;
+
+			float3 TapPos = AdvPos + StormLightDir * 85.0f;
+			float TapMacro = Noise3DTexture.SampleLevel(TailfinLinearRepeatSampler, TapPos * (1.0f / 560.0f), 0.0f).r;
+			float Occl = saturate(TapMacro * 0.66f + MidDet.b * 0.34f);
+			float ShaftLight = exp(Occl * -3.5f) * lerp(0.14f, 1.0f, MacroShaft) * lerp(0.46f, 1.52f, ShaftBias);
+
+			float3 BroodingCore = uCloudTopAmbient * 0.42f;
+			float3 MistSilver = uCloudTopAmbient * 2.8f + DirectSun * 0.085f;
+			float RidgeCrest = smoothstep(0.38f, 0.74f, MidRoll) * 0.36f;
+			float BillowShade = saturate(pow(saturate(ShaftLight * 1.72f), 1.08f) + RidgeCrest * lerp(0.3f, 1.0f, MacroShaft));
+			float3 StepCol = lerp(BroodingCore, MistSilver, BillowShade)
+				+ DirectSun * (uSunVisibility * 0.08f * BillowShade)
+				+ EvalLightningScatter(NearPos) * (BillowShade * 0.58f + 0.12f);
+
+			float3 PDelta = NearPos - uPortWingPos;
+			float3 SDelta = NearPos - uStbdWingPos;
+			float DPortSq = dot(PDelta, PDelta);
+			float DStbdSq = dot(SDelta, SDelta);
+			float XenonLocal = exp(DPortSq * -0.026f) + exp(DStbdSq * -0.026f);
+			float PortTiny = exp(DPortSq * -0.22f);
+			float StbdTiny = exp(DStbdSq * -0.22f);
+			StepCol += (float3(0.88f, 0.95f, 1.0f) * (XenonLocal * uStrobePulse * 1.85f)
+				+ float3(1.0f, 0.14f, 0.1f) * (PortTiny * 0.18f)
+				+ float3(0.1f, 1.0f, 0.36f) * (StbdTiny * 0.18f)) * uWingLights;
+
+			float SigmaExt = lerp(0.0035f, 0.108f, LocalDensity) * NearGate * uImcCoreStrength;
+			float NearT = exp(-SigmaExt * StepNear);
+			float NearOpac = 1.0f - NearT;
+			float NearW = Transmittance * NearOpac;
+
+			AccumLight += StepCol * NearW;
+			HitDistSum += TNear * NearW;
+			HitWeightSum += NearW;
+			Transmittance *= NearT;
+		}
+	}
+}
+
 void MainPS(
 	float4 SvPosition : SV_Position,
-	out float4 OutCloud : SV_Target0,
-	out float4 OutMeta : SV_Target1)
+	out float4 OutCloud : SV_Target0
+#if !TAILFIN_DENSE_IMC
+	, out float4 OutMeta : SV_Target1
+#endif
+	)
 {
 	float2 ScreenUV = (SvPosition.xy - float2(CloudViewport_ViewportMin)) * CloudViewport_ViewportSizeInverse;
 	float2 UvCoord = ScreenUV + uCloudSubpixel * uCloudInvResolution;
@@ -270,19 +350,28 @@ void MainPS(
 	float3 ToHitUE = HitTranslatedWorld.xyz - PrimaryView.TranslatedWorldCameraOrigin;
 	float HitDistM = length(ToHitUE) * 0.01f;
 	float SceneDist = bIsSky ? TAILFIN_MAX_CLOUD_DIST : HitDistM;
-	float LogSceneDist = log2(SceneDist + 1.0f);
 
 	float3 AccumLight = float3(0.0f, 0.0f, 0.0f);
 	float FinalT = 1.0f;
+	float4 SkyTranslatedWorld = mul(float4(ScreenPos * 1000000.0f, 1000000.0f, 1.0f), PrimaryView.ScreenToTranslatedWorld);
+	float3 RayDirUE = normalize(SkyTranslatedWorld.xyz - PrimaryView.TranslatedWorldCameraOrigin);
+	float3 RdWorld = UEDirToTailfin(RayDirUE);
+	float3 DirectSun = uLightColor * smoothstep(-0.075f, 0.055f, uLightDir.y);
+
+#if TAILFIN_DENSE_IMC
+	// The full-resolution composite masks the cockpit. Keep fog behind its
+	// silhouette so bilinear filtering cannot leak clear sky around struts.
+	float FogEnd = SceneDist <= TAILFIN_CLOUD_FADE_START_M ? TAILFIN_MAX_CLOUD_DIST : SceneDist;
+	float HitDistSum = 0.0f;
+	float HitWeightSum = 0.0f;
+	MarchImc(RdWorld, FogEnd, DirectSun, 0.5f, AccumLight, FinalT, HitDistSum, HitWeightSum);
+#else
+	float LogSceneDist = log2(SceneDist + 1.0f);
 	float HitDistKm = TAILFIN_MAX_CLOUD_DIST * 0.001f;
 	float HasCloud = 0.0f;
 
 	if (uCloudsEnabled > 0.5f)
 	{
-		float4 SkyTranslatedWorld = mul(float4(ScreenPos * 1000000.0f, 1000000.0f, 1.0f), PrimaryView.ScreenToTranslatedWorld);
-		float3 RayDirUE = normalize(SkyTranslatedWorld.xyz - PrimaryView.TranslatedWorldCameraOrigin);
-		float3 RdWorld = UEDirToTailfin(RayDirUE);
-
 		float SlabMin = max(100.0f, uCloudBase - 360.0f);
 		float SlabMax = uCloudTop + 160.0f;
 		float RoY = uCameraPos.y;
@@ -307,7 +396,6 @@ void MainPS(
 			float SkipScale = Sequence.a * 0.19f + 0.905f;
 
 			float CosTheta = dot(RdWorld, uLightDir);
-			float3 DirectSun = uLightColor * smoothstep(-0.075f, 0.055f, uLightDir.y);
 			float3 Phase = CloudPhase(CosTheta);
 
 			float Transmittance = 1.0f;
@@ -322,77 +410,7 @@ void MainPS(
 
 			if (ImcCoreActive > 0.05f && SceneDist > uImcNearStart)
 			{
-				const int IMC_STEPS = 18;
-				const float InvImcSteps = 1.0f / float(IMC_STEPS);
-				const float ImcSpan = 210.0f;
-				float3 StormLightDir = normalize(float3(0.34f, 0.84f, -0.42f));
-				float ShaftBias = saturate(dot(RdWorld, StormLightDir) * 0.5f + 0.5f);
-
-				for (int i = 0; i < IMC_STEPS; ++i)
-				{
-					float F0 = float(i) * InvImcSteps;
-					float F1 = float(i + 1) * InvImcSteps;
-					float C0 = F0 * 0.2f + F0 * F0 * 0.8f;
-					float C1 = F1 * 0.2f + F1 * F1 * 0.8f;
-
-					float T0 = uImcNearStart + ImcSpan * C0;
-					float T1 = uImcNearStart + ImcSpan * C1;
-					float TNear = lerp(T0, T1, Jitter);
-					float StepNear = max(0.8f, min(T1, SceneDist) - T0);
-
-					if (T0 < SceneDist && Transmittance > 0.0022f)
-					{
-						float3 NearPos = uCameraPos + RdWorld * TNear;
-						float3 AdvPos = TailfinToWeather(NearPos);
-						float RelNear = TNear - uImcNearStart;
-
-						float4 CellS = Noise3DTexture.SampleLevel(TailfinLinearRepeatSampler, AdvPos * (1.0f / 560.0f), 0.0f);
-						float4 MidDet = Detail3DTexture.SampleLevel(TailfinLinearRepeatSampler, AdvPos * (1.0f / 125.0f), 0.0f);
-
-						float MacroShaft = smoothstep(0.24f, 0.76f, CellS.r * 0.64f + CellS.g * 0.36f);
-						float MidRoll = MidDet.r * 0.56f + MidDet.g * 0.28f + MidDet.a * 0.16f;
-						float RawSwirl = MacroShaft * 0.48f + MidRoll * 0.52f;
-
-						float NearGate = smoothstep(uImcNearStart, uImcNearStart + 10.5f, TNear);
-						float BillowWall = smoothstep(0.44f, 0.66f, RawSwirl);
-						float FarCoreLock = smoothstep(92.0f, 175.0f, RelNear) * 0.92f;
-						float LocalDensity = max(BillowWall, FarCoreLock) * NearGate;
-
-						float3 TapPos = AdvPos + StormLightDir * 85.0f;
-						float TapMacro = Noise3DTexture.SampleLevel(TailfinLinearRepeatSampler, TapPos * (1.0f / 560.0f), 0.0f).r;
-						float Occl = saturate(TapMacro * 0.66f + MidDet.b * 0.34f);
-						float ShaftLight = exp(Occl * -3.5f) * lerp(0.14f, 1.0f, MacroShaft) * lerp(0.46f, 1.52f, ShaftBias);
-
-						float3 BroodingCore = uCloudTopAmbient * 0.42f;
-						float3 MistSilver = uCloudTopAmbient * 2.8f + DirectSun * 0.085f;
-						float RidgeCrest = smoothstep(0.38f, 0.74f, MidRoll) * 0.36f;
-						float BillowShade = saturate(pow(saturate(ShaftLight * 1.72f), 1.08f) + RidgeCrest * lerp(0.3f, 1.0f, MacroShaft));
-						float3 StepCol = lerp(BroodingCore, MistSilver, BillowShade)
-							+ DirectSun * (uSunVisibility * 0.08f * BillowShade)
-							+ EvalLightningScatter(NearPos) * (BillowShade * 0.58f + 0.12f);
-
-						float3 PDelta = NearPos - uPortWingPos;
-						float3 SDelta = NearPos - uStbdWingPos;
-						float DPortSq = dot(PDelta, PDelta);
-						float DStbdSq = dot(SDelta, SDelta);
-						float XenonLocal = exp(DPortSq * -0.026f) + exp(DStbdSq * -0.026f);
-						float PortTiny = exp(DPortSq * -0.22f);
-						float StbdTiny = exp(DStbdSq * -0.22f);
-						StepCol += (float3(0.88f, 0.95f, 1.0f) * (XenonLocal * uStrobePulse * 1.85f)
-							+ float3(1.0f, 0.14f, 0.1f) * (PortTiny * 0.18f)
-							+ float3(0.1f, 1.0f, 0.36f) * (StbdTiny * 0.18f)) * uWingLights;
-
-						float SigmaExt = lerp(0.0035f, 0.108f, LocalDensity) * NearGate * ImcCoreActive;
-						float NearT = exp(-SigmaExt * StepNear);
-						float NearOpac = 1.0f - NearT;
-						float NearW = Transmittance * NearOpac;
-
-						AccumLight += StepCol * NearW;
-						HitDistSum += TNear * NearW;
-						HitWeightSum += NearW;
-						Transmittance *= NearT;
-					}
-				}
+				MarchImc(RdWorld, SceneDist, DirectSun, Jitter, AccumLight, Transmittance, HitDistSum, HitWeightSum);
 			}
 			else if (uLocalInCloud > 0.05f && SceneDist > 6.0f)
 			{
@@ -520,6 +538,7 @@ void MainPS(
 		}
 	}
 
-	OutCloud = float4(AccumLight, FinalT);
 	OutMeta = float4(HitDistKm, LogSceneDist, HasCloud, 1.0f);
+#endif
+	OutCloud = float4(AccumLight, FinalT);
 }

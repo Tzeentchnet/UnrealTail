@@ -17,6 +17,8 @@ struct TAILFINATMOSPHERE_API FTailfinCloudCpuParams
 	float ImcCoreStrength = 0.0f;
 	FVector2f WindOffset = FVector2f::ZeroVector;
 	FVector2f HeroClearPos = FVector2f::ZeroVector;
+
+	bool IsDenseImc() const { return bCloudsEnabled && ImcCoreStrength > 0.85f; }
 };
 
 class TAILFINATMOSPHERE_API FTailfinCloudNoiseResources

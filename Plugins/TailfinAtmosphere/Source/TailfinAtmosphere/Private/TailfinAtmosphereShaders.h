@@ -146,6 +146,9 @@ public:
 	DECLARE_GLOBAL_SHADER(FTailfinCloudRaymarchPS);
 	SHADER_USE_PARAMETER_STRUCT(FTailfinCloudRaymarchPS, FGlobalShader);
 
+	class FDenseImc : SHADER_PERMUTATION_BOOL("TAILFIN_DENSE_IMC");
+	using FPermutationDomain = TShaderPermutationDomain<FDenseImc>;
+
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
 		SHADER_PARAMETER_STRUCT_INCLUDE(FTailfinAtmosphereShaderParams, Common)
 		SHADER_PARAMETER_STRUCT(FScreenPassTextureViewportParameters, CloudViewport)

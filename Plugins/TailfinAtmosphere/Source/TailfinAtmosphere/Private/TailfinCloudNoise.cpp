@@ -647,7 +647,7 @@ float FTailfinCloudNoiseResources::SampleCloudDensityOnCpu(
 	float WorldZ) const
 {
 	if (!Params.bCloudsEnabled) return 0.0f;
-	if (Params.ImcCoreStrength > 0.85f) return 0.96f;
+	if (Params.IsDenseImc()) return 0.96f;
 
 	const float X = WorldX + Params.WindOffset.X * TailfinConstants::WeatherWorldSpan;
 	const float Z = WorldZ + Params.WindOffset.Y * TailfinConstants::WeatherWorldSpan;

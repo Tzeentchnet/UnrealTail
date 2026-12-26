@@ -3,9 +3,8 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
 #include "TailfinWeatherTypes.h"
-#include "TailfinSkyPalette.h"
+#include "TailfinCameraWeather.h"
 #include "TailfinLightning.h"
-#include "TailfinPrecipitation.h"
 #include "TailfinCloudNoise.h"
 #include "TailfinAtmosphereActor.generated.h"
 
@@ -130,10 +129,10 @@ public:
 	float SampleCloudDensityAtLocationUE(FVector WorldPosUE) const;
 
 	UFUNCTION(BlueprintPure, Category = "Tailfin|Weather")
-	float GetRainIntensity() const { return CurrentRainIntensity; }
+	float GetRainIntensity() const { return ReferenceWeather.RainIntensity; }
 
 	UFUNCTION(BlueprintPure, Category = "Tailfin|Weather")
-	float GetRainWetness() const { return CurrentRainWetness; }
+	float GetRainWetness() const { return CurrentStyle.RainWetness; }
 
 	UFUNCTION(BlueprintPure, Category = "Tailfin|Weather")
 	int32 GetLightningStrikeCount() const { return LightningState.GetStrikeCount(); }
@@ -145,13 +144,16 @@ public:
 	FVector GetWindVelocityUE() const;
 
 private:
+	friend class FTailfinPresetChangeTest;
+
+	FTailfinCloudCpuParams GetCloudParams() const;
 	void StepAtmosphere(float DeltaSeconds);
 	void ResolveActiveCamera(FVector& OutCamPosUE, FQuat& OutCamQuatUE) const;
 
 	FTailfinWeatherStyle CurrentStyle;
-	FTailfinSkyPalette SkyPalette;
+	FTailfinCameraWeather ReferenceWeather;
 	FTailfinLightningState LightningState;
-	FTailfinPrecipitationState PrecipState;
+	uint32 WeatherSequence = 0;
 
 	ETailfinWeatherPreset LastWeather = ETailfinWeatherPreset::GoldenCumulus;
 	bool bLastCloudsActive = true;
@@ -162,9 +164,6 @@ private:
 
 	FVector2f WindOffset = FVector2f::ZeroVector;
 	FVector2f HeroClearAnchorXZ = FVector2f::ZeroVector;
-	float LocalInCloudSmooth = 0.0f;
-	float CurrentRainIntensity = 0.0f;
-	float CurrentRainWetness = 0.0f;
 
 	// SkyLight recapture throttling (matches maybeRebuildSkyPMREM)
 	ETailfinWeatherPreset LastSkyRecapWeather = ETailfinWeatherPreset::GoldenCumulus;

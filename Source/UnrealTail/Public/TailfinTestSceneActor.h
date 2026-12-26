@@ -31,6 +31,8 @@ struct FTailfinTestShot
 	bool bShowCockpitFrame = false;
 	bool bTriggerLightning = false;
 	int32 LightningSeedId = 0;
+	bool bTransformAtmosphere = false;
+	float SecondCameraAltMeters = 0.0f;
 
 	float CameraAltMeters = 1800.0f;
 	float CameraPitchDeg = 2.0f;
@@ -76,12 +78,14 @@ private:
 	void BuildTerrainMesh();
 	void BuildCockpitFrameMesh();
 	void EnsureSceneActors();
-	void BuildShotList();
+	void BuildShotList(bool bAudit);
 	void ApplyShot(int32 Index);
+	void TickFrameAudit();
 
 	enum class ECapturePhase : uint8
 	{
 		Idle,
+		FrameAudit,
 		Warmup,
 		LightningReady,
 		WaitScreenshotFlush,
@@ -95,6 +99,9 @@ private:
 	TObjectPtr<ACameraActor> TestCamera;
 
 	UPROPERTY(Transient)
+	TObjectPtr<ACameraActor> SecondCamera;
+
+	UPROPERTY(Transient)
 	TObjectPtr<ASkyAtmosphere> SkyAtmosphereActor;
 
 	UPROPERTY(Transient)
@@ -103,8 +110,10 @@ private:
 	TArray<FTailfinTestShot> Shots;
 	ECapturePhase CapturePhase = ECapturePhase::Idle;
 	int32 CurrentShotIndex = 0;
+	int32 FrameAuditIndex = 0;
 	int32 FramesInPhase = 0;
 	float SecondsInPhase = 0.0f;
+	bool bResumeAtmosphereTick = false;
 	FString ScreenshotOutputDir;
 	bool bGeometryBuilt = false;
 };
