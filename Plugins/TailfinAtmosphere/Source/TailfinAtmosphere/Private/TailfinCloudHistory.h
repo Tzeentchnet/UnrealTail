@@ -13,6 +13,40 @@ struct FTailfinCloudFrame
 	FQuat Orientation = FQuat::Identity;
 	FMatrix44f ViewProjTF = FMatrix44f::Identity;
 	FVector2f WindOffset = FVector2f::ZeroVector;
+	float Fov = 0.0f;
+	bool bFlashOrFog = false;
+
+	// Only called with validated history. A slow flight can reuse columns, but a
+	// missed frame, turn, zoom or nearby lighting change needs the entire grid.
+	bool CanInterleave(const FTailfinCloudFrame& Previous) const
+	{
+		return RawSize.X * RawSize.Y >= 1024 * 1024 &&
+			FrameNumber - Previous.FrameNumber == 1 &&
+			!bFlashOrFog && !Previous.bFlashOrFog && Fov == Previous.Fov &&
+			Orientation.AngularDistance(Previous.Orientation) < 0.001 &&
+			FVector3f::DistSquared(PositionTF, Previous.PositionTF) <= 100.0f;
+	}
+};
+
+struct FTailfinCloudSampling
+{
+	FIntPoint TextureSize;
+	FVector2f Resolution;
+	FVector2f Subpixel;
+
+	FTailfinCloudSampling(FIntPoint RawSize, FVector2f Jitter, bool bInterleave, int32 SampleIndex)
+		: TextureSize(RawSize), Resolution(RawSize.X, RawSize.Y), Subpixel(Jitter)
+	{
+		if (bInterleave)
+		{
+			// Packed texel i samples logical column 2*i + parity. Both shaders
+			// use the same fractional grid width, even when the last column is unpaired.
+			const int32 Parity = SampleIndex & 1;
+			TextureSize.X = (RawSize.X + 1 - Parity) / 2;
+			Resolution.X *= 0.5f;
+			Subpixel.X = (Jitter.X + Parity - 0.5f) * 0.5f;
+		}
+	}
 };
 
 // Render thread only. The graph owns the current resolve until it replaces the previous pair.

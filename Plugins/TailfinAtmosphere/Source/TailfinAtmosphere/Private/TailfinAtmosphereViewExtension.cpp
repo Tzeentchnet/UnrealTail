@@ -19,6 +19,11 @@
 
 namespace
 {
+	TAutoConsoleVariable<int32> CVarInterleave(
+		TEXT("r.Tailfin.Interleave"), 0,
+		TEXT("Alternate cloud columns on stable views with at least 1048576 raw pixels. Experimental."),
+		ECVF_RenderThreadSafe);
+
 	TAutoConsoleVariable<int32> CVarDenseImc(
 		TEXT("r.Tailfin.DenseIMC"), 1,
 		TEXT("Use the near march alone for dense IMC. Set to 0 to compare with the full cloud path."),
@@ -252,6 +257,9 @@ FScreenPassTexture FTailfinAtmosphereViewExtension::PostProcessPass_RenderThread
 	Current.Orientation = InView.ViewMatrices.GetWorldToView().ToQuat();
 	Current.ViewProjTF = BuildTailfinToUEClipMatrix(InView);
 	Current.WindOffset = Clouds.WindOffset;
+	Current.Fov = InView.FOV;
+	Current.bFlashOrFog = Snap.LightningIntensity > 0.001f || Snap.LightningChannelEnergy > 0.001f ||
+		Precip.StrobePulse > 0.0f || Local.LocalInCloud > 0.05f || Clouds.ImcCoreStrength > 0.05f;
 
 	float MotionFactor = 0.0f;
 	const FTailfinCloudHistoryCache::FHistory* History = nullptr;
@@ -264,6 +272,10 @@ FScreenPassTexture FTailfinAtmosphereViewExtension::PostProcessPass_RenderThread
 		ViewHistories->Remove(ViewKey);
 	}
 	const int32 SampleIdx = History ? History->NextSampleIndex : 0;
+	const bool bInterleave = History && CVarInterleave.GetValueOnRenderThread() != 0 &&
+		Current.CanInterleave(History->Frame);
+	const FVector2f Jitter = bFullMarch && ViewKey ? FTailfinCloudNoiseResources::GetSubpixelOffset(SampleIdx) : FVector2f::ZeroVector;
+	const FTailfinCloudSampling Sampling(CloudRawSize, Jitter, bInterleave, SampleIdx);
 
 	// Cascade bounds
 	const float CascadeBase = Clouds.CloudBase - 400.0f;
@@ -380,10 +392,10 @@ FScreenPassTexture FTailfinAtmosphereViewExtension::PostProcessPass_RenderThread
 	CommonParams.uTemporalJitter = static_cast<float>(SampleIdx);
 	CommonParams.uHistoryValid = History ? 1.0f : 0.0f;
 	CommonParams.uMotionFactor = MotionFactor;
-	CommonParams.uCloudSubpixel = bFullMarch && ViewKey ? FTailfinCloudNoiseResources::GetSubpixelOffset(SampleIdx) : FVector2f::ZeroVector;
+	CommonParams.uCloudSubpixel = Sampling.Subpixel;
 	CommonParams.uResolveResolution = FVector2f(static_cast<float>(ResolveSize.X), static_cast<float>(ResolveSize.Y));
-	CommonParams.uCloudResolution = FVector2f(static_cast<float>(CloudRawSize.X), static_cast<float>(CloudRawSize.Y));
-	CommonParams.uCloudInvResolution = FVector2f(1.0f / static_cast<float>(CloudRawSize.X), 1.0f / static_cast<float>(CloudRawSize.Y));
+	CommonParams.uCloudResolution = Sampling.Resolution;
+	CommonParams.uCloudInvResolution = FVector2f(1.0f / Sampling.Resolution.X, 1.0f / Sampling.Resolution.Y);
 
 	CommonParams.uCockpitRightTF = Precip.CockpitInvRotTF.GetScaledAxis(EAxis::X);
 	CommonParams.uCockpitUpTF = Precip.CockpitInvRotTF.GetScaledAxis(EAxis::Y);
@@ -467,19 +479,17 @@ FScreenPassTexture FTailfinAtmosphereViewExtension::PostProcessPass_RenderThread
 	{
 		// 2. Volumetric Cloud Raymarch Pass
 		RawCloudRDG = GraphBuilder.CreateTexture(
-			FRDGTextureDesc::Create2D(CloudRawSize, PF_FloatRGBA, FClearValueBinding(FLinearColor(0.0f, 0.0f, 0.0f, 1.0f)),
+			FRDGTextureDesc::Create2D(Sampling.TextureSize, PF_FloatRGBA, FClearValueBinding(FLinearColor(0.0f, 0.0f, 0.0f, 1.0f)),
 				ETextureCreateFlags::RenderTargetable | ETextureCreateFlags::ShaderResource),
 			TEXT("Tailfin.RawCloud"));
 
-		const FIntRect CloudRect(0, 0, CloudRawSize.X, CloudRawSize.Y);
-		const FScreenPassTextureViewport CloudViewport(CloudRawSize, CloudRect);
+		const FIntRect CloudRect(FIntPoint::ZeroValue, Sampling.TextureSize);
 
 		FTailfinCloudRaymarchPS::FPermutationDomain Permutation;
 		Permutation.Set<FTailfinCloudRaymarchPS::FDenseImc>(bDenseImc);
 		TShaderMapRef<FTailfinCloudRaymarchPS> RaymarchPS(ShaderMap, Permutation);
 		FTailfinCloudRaymarchPS::FParameters* RaymarchParams = GraphBuilder.AllocParameters<FTailfinCloudRaymarchPS::FParameters>();
 		RaymarchParams->Common = CommonParams;
-		RaymarchParams->CloudViewport = GetScreenPassTextureViewportParameters(CloudViewport);
 		RaymarchParams->ViewportUVToSceneBufferUV = ViewportUVToSceneBufferUV;
 		RaymarchParams->RenderTargets[0] = FRenderTargetBinding(RawCloudRDG, ERenderTargetLoadAction::ENoAction);
 
@@ -501,7 +511,7 @@ FScreenPassTexture FTailfinAtmosphereViewExtension::PostProcessPass_RenderThread
 			RaymarchParams->FarFieldTexture = FarFieldRDG;
 			RaymarchParams->FarLightTexture = FarLightRDG;
 			RawMetaRDG = GraphBuilder.CreateTexture(
-				FRDGTextureDesc::Create2D(CloudRawSize, PF_FloatRGBA, FClearValueBinding::Black,
+				FRDGTextureDesc::Create2D(Sampling.TextureSize, PF_FloatRGBA, FClearValueBinding::Black,
 					ETextureCreateFlags::RenderTargetable | ETextureCreateFlags::ShaderResource),
 				TEXT("Tailfin.RawMeta"));
 			RaymarchParams->RenderTargets[1] = FRenderTargetBinding(RawMetaRDG, ERenderTargetLoadAction::ENoAction);
@@ -591,11 +601,13 @@ FScreenPassTexture FTailfinAtmosphereViewExtension::PostProcessPass_RenderThread
 		const uint32 CascadeBytes = NearFieldRT ? NearFieldRT->ComputeMemorySize() + NearLightRT->ComputeMemorySize()
 			+ FarFieldRT->ComputeMemorySize() + FarLightRT->ComputeMemorySize() : 0;
 		UE_LOG(LogTemp, Display, TEXT("TailfinView frame=%u scene=%p extension=%p key=%u alt=%.0f yaw=%.0f roll=%.0f fov=%.0f cut=%d ")
-			TEXT("clouds=%d dense=%d raw=%dx%d resolve=%dx%d valid=%.0f sample=%d subpixel=%d cascades=%u retained=%u strobe=%.3f"),
+			TEXT("clouds=%d dense=%d raw=%dx%d resolve=%dx%d valid=%.0f sample=%d subpixel=%d cascades=%u retained=%u strobe=%.3f ")
+			TEXT("marchWidth=%d flash=%.3f contact=%.3f"),
 			Current.FrameNumber, InView.Family->Scene, this, ViewKey, CamAltMeters, InView.ViewRotation.Yaw,
 			InView.ViewRotation.Roll, InView.FOV, InView.bCameraCut, Clouds.bCloudsEnabled, bDenseImc,
 			CloudRawSize.X, CloudRawSize.Y, ResolveSize.X, ResolveSize.Y, CommonParams.uHistoryValid, SampleIdx,
-			!CommonParams.uCloudSubpixel.IsZero(), CascadeBytes, ViewHistories->GetRetainedBytes(ViewKey), CommonParams.uStrobePulse);
+			!CommonParams.uCloudSubpixel.IsZero(), CascadeBytes, ViewHistories->GetRetainedBytes(ViewKey), CommonParams.uStrobePulse,
+			Sampling.TextureSize.X, Snap.LightningIntensity, Local.LocalInCloud);
 	}
 #endif
 

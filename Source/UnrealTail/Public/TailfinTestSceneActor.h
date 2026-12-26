@@ -81,11 +81,13 @@ private:
 	void BuildShotList(bool bAudit);
 	void ApplyShot(int32 Index);
 	void TickFrameAudit();
+	void TickColumnAudit();
 
 	enum class ECapturePhase : uint8
 	{
 		Idle,
 		FrameAudit,
+		ColumnAudit,
 		Warmup,
 		LightningReady,
 		WaitScreenshotFlush,

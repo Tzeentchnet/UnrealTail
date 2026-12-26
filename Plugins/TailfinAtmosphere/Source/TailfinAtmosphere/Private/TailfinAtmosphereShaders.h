@@ -151,7 +151,6 @@ public:
 
 	BEGIN_SHADER_PARAMETER_STRUCT(FParameters, )
 		SHADER_PARAMETER_STRUCT_INCLUDE(FTailfinAtmosphereShaderParams, Common)
-		SHADER_PARAMETER_STRUCT(FScreenPassTextureViewportParameters, CloudViewport)
 		SHADER_PARAMETER(FScreenTransform, ViewportUVToSceneBufferUV)
 		SHADER_PARAMETER_RDG_TEXTURE(Texture3D, NearFieldTexture)
 		SHADER_PARAMETER_RDG_TEXTURE(Texture3D, NearLightTexture)

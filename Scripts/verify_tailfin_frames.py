@@ -35,6 +35,10 @@ def verify(path):
 
     check(frames and any("Tailfin frame audit complete" in line for line in lines), "Complete frame capture")
     check(list(frames) == list(range(1, max(frames) + 1)), "No missing frame numbers")
+    # Older audit logs predate the optional alternating-column renderer.
+    if "marchWidth" in next(iter(frames[1].values())):
+        check(all(v["marchWidth"] == v["raw"].split("x")[0] for f in frames.values() for v in f.values()),
+              "Below-threshold views keep every column")
     check(list(shots) == [30, *range(118, 124), 142, 158, 183, 203, 223], "All twelve screenshot requests captured")
     counts = [len(f) for f in frames.values()]
     split_start = counts.index(2) if 2 in counts else len(counts)

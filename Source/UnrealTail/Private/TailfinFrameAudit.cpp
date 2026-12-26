@@ -8,6 +8,72 @@
 #include "GameFramework/PlayerController.h"
 #include "UnrealClient.h"
 
+// Repeat the same flight with r.Tailfin.Interleave set to 0 and 1 in separate
+// processes so both runs have identical wind, camera motion and jitter indices.
+void ATailfinTestSceneActor::TickColumnAudit()
+{
+	const int32 Frame = ++FrameAuditIndex;
+	APlayerController* Player = GetWorld()->GetFirstPlayerController();
+	if (!AtmosphereActor || !TestCamera || !Player || !Player->PlayerCameraManager)
+	{
+		UE_LOG(LogTemp, Error, TEXT("Tailfin column audit requires a camera, controller and atmosphere."));
+		FPlatformMisc::RequestExitWithStatus(false, 1);
+		return;
+	}
+
+	if (Frame == 8)
+	{
+		AtmosphereActor->MaxCloudRawLongEdge = 1920;
+		AtmosphereActor->CloudResolutionScale = 0.74f;
+		AtmosphereActor->SetWeatherPreset(ETailfinWeatherPreset::GoldenCumulus);
+	}
+	else if (Frame >= 33 && Frame <= 40)
+	{
+		TestCamera->AddActorWorldOffset(FVector(180, 0, 0));
+	}
+	else if (Frame >= 41 && Frame <= 46)
+	{
+		TestCamera->AddActorLocalRotation(FRotator(0, 1, 0));
+	}
+	else if (Frame == 50)
+	{
+		TestCamera->GetCameraComponent()->SetFieldOfView(65);
+		Player->PlayerCameraManager->SetGameCameraCutThisFrame();
+	}
+	else if (Frame == 60)
+	{
+		AtmosphereActor->SetWeatherPreset(ETailfinWeatherPreset::Thunderstorm);
+	}
+	else if (Frame == 70)
+	{
+		AtmosphereActor->TriggerLightningStrike(0);
+	}
+	else if (Frame == 80)
+	{
+		AtmosphereActor->CloudCoverage = 0.98f;
+		AtmosphereActor->SetWeatherPreset(ETailfinWeatherPreset::OvercastRain);
+		TestCamera->SetActorLocation(FVector(0, 0, 440000));
+		Player->PlayerCameraManager->SetGameCameraCutThisFrame();
+	}
+	else if (Frame == 100)
+	{
+		UE_LOG(LogTemp, Display, TEXT("Tailfin column audit complete in %s"), *ScreenshotOutputDir);
+		CapturePhase = ECapturePhase::Done;
+		FPlatformMisc::RequestExit(false);
+		return;
+	}
+
+	if (Frame == 19 || Frame == 23 || Frame == 27)
+	{
+		Player->ConsoleCommand(TEXT("ProfileGPU"));
+	}
+	if ((Frame >= 31 && Frame <= 51) || Frame == 70 || Frame == 95)
+	{
+		const FString Name = FString::Printf(TEXT("column_%03d.png"), Frame);
+		FScreenshotRequest::RequestScreenshot(ScreenshotOutputDir / Name, false, false);
+	}
+}
+
 // -CaptureTailfinFrames runs in a fresh game process. Keep camera changes separate
 // from ApplyShot's explicit history reset so the render pass must detect them.
 void ATailfinTestSceneActor::TickFrameAudit()

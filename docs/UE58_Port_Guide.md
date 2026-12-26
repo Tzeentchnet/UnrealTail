@@ -82,6 +82,7 @@ For C++ integrations that submit `FTailfinRenderSnapshot` directly, supply the e
 - `CloudResolutionScale` (default `0.74`): Scale factor for the raw raymarch pass. Lower to `0.5` for higher frame rates at 4K.
 - `MaxCloudRawLongEdge` (default `1280`): Caps the raymarch render target long edge.
 - `MaxCloudResolveEdge` (default `2304`): Caps the temporal resolve target long edge.
+- Try [alternating columns](Plugin_Audit.md#alternating-cloud-columns) with `r.Tailfin.Interleave 1` for stable views with at least 1,048,576 raw pixels. At 1920 × 1080 and the default scale, raise `MaxCloudRawLongEdge` to 1920 to cross the threshold. Use `r.Tailfin.Interleave 0` to restore the default full grid.
 - With clouds enabled and IMC core strength above 0.85, the renderer sends the 18-step near march directly to the composite. Only the raw resolution controls apply. Use `r.Tailfin.DenseIMC 0` for the full march and temporal resolve, then `r.Tailfin.DenseIMC 1` to restore the default. See the [GPU comparison](Plugin_Audit.md#gpu-measurements).
 - `bEnableAerialPerspective`: Toggle analytical Rayleigh/Mie slanted-column haze over scene geometry.
 - `bReduceFlashes`: Replaces full-brightness lightning channel flashes with soft luminance pulses (`time.soft`).

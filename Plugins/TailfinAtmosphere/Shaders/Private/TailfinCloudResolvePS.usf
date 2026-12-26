@@ -71,7 +71,10 @@ void MainPS(
 	out float OutLogDist : SV_Target1)
 {
 	float2 UvCoord = (SvPosition.xy - float2(ResolveViewport_ViewportMin)) * ResolveViewport_ViewportSizeInverse;
-	float2 InvRes = uCloudInvResolution;
+	// Odd interleaved widths alternate between floor and ceil of the grid width.
+	uint RawWidth, RawHeight;
+	RawCloudTexture.GetDimensions(RawWidth, RawHeight);
+	float2 InvRes = 1.0f / float2(RawWidth, RawHeight);
 
 	float2 RawPixel = UvCoord * uCloudResolution - uCloudSubpixel;
 	float2 Center = floor(RawPixel) + 0.5f;

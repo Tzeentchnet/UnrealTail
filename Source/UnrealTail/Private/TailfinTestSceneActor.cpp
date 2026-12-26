@@ -124,7 +124,8 @@ void ATailfinTestSceneActor::BeginPlay()
 	SetCockpitFrameVisible(bEnableCockpitFrameInEditor);
 
 	const bool bFrames = FParse::Param(FCommandLine::Get(), TEXT("CaptureTailfinFrames"));
-	const bool bAudit = bFrames || FParse::Param(FCommandLine::Get(), TEXT("CaptureTailfinAudit"));
+	const bool bColumns = FParse::Param(FCommandLine::Get(), TEXT("CaptureTailfinColumns"));
+	const bool bAudit = bFrames || bColumns || FParse::Param(FCommandLine::Get(), TEXT("CaptureTailfinAudit"));
 	if (bAudit || FParse::Param(FCommandLine::Get(), TEXT("CaptureTailfinScreenshots")))
 	{
 		if (!FParse::Value(FCommandLine::Get(), TEXT("ScreenshotDir="), ScreenshotOutputDir))
@@ -138,7 +139,7 @@ void ATailfinTestSceneActor::BeginPlay()
 		IPlatformFile& PlatformFile = FPlatformFileManager::Get().GetPlatformFile();
 		PlatformFile.CreateDirectoryTree(*ScreenshotOutputDir);
 
-		if (bFrames)
+		if (bFrames || bColumns)
 		{
 			FTailfinTestShot Clear;
 			Clear.WeatherPreset = ETailfinWeatherPreset::SkyClear;
@@ -150,7 +151,7 @@ void ATailfinTestSceneActor::BeginPlay()
 			{
 				AtmosphereActor->Tick(0.0f);
 			}
-			CapturePhase = ECapturePhase::FrameAudit;
+			CapturePhase = bColumns ? ECapturePhase::ColumnAudit : ECapturePhase::FrameAudit;
 			return;
 		}
 
@@ -167,6 +168,12 @@ void ATailfinTestSceneActor::BeginPlay()
 void ATailfinTestSceneActor::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+
+	if (CapturePhase == ECapturePhase::ColumnAudit)
+	{
+		TickColumnAudit();
+		return;
+	}
 
 	if (CapturePhase == ECapturePhase::FrameAudit)
 	{

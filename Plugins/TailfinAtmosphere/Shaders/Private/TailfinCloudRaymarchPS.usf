@@ -1,6 +1,5 @@
 #include "TailfinCommon.ush"
 
-SCREEN_PASS_TEXTURE_VIEWPORT(CloudViewport)
 FScreenTransform ViewportUVToSceneBufferUV;
 
 Texture3D<float4> NearFieldTexture;
@@ -336,7 +335,8 @@ void MainPS(
 #endif
 	)
 {
-	float2 ScreenUV = (SvPosition.xy - float2(CloudViewport_ViewportMin)) * CloudViewport_ViewportSizeInverse;
+	// The raw targets always start at (0,0). The sampling grid can have a fractional width.
+	float2 ScreenUV = SvPosition.xy * uCloudInvResolution;
 	float2 UvCoord = ScreenUV + uCloudSubpixel * uCloudInvResolution;
 	float2 ClampedUV = saturate(UvCoord);
 	float2 BufferUV = ApplyScreenTransform(ClampedUV, ViewportUVToSceneBufferUV);

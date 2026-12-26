@@ -118,6 +118,65 @@ bool FTailfinWorldFilterTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTailfinColumnTest, "Tailfin.Rendering.Interleave",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FTailfinColumnTest::RunTest(const FString& Parameters)
+{
+	FTailfinCloudFrame Previous;
+	Previous.RawSize = FIntPoint(1024, 1024);
+	Previous.Fov = 90;
+	FTailfinCloudFrame Current = Previous;
+	Current.FrameNumber = 1;
+	Current.PositionTF.X = 2;
+	TestTrue(TEXT("Slow flight at threshold"), Current.CanInterleave(Previous));
+	Current.RawSize = FIntPoint(1280, 720);
+	TestFalse(TEXT("Default budget"), Current.CanInterleave(Previous));
+	Current.RawSize = Previous.RawSize;
+	Current.FrameNumber = 2;
+	TestFalse(TEXT("Skipped draw"), Current.CanInterleave(Previous));
+	Current.FrameNumber = 1;
+	Current.Orientation = FRotator(0, 0, 1).Quaternion();
+	TestFalse(TEXT("Roll without a cut"), Current.CanInterleave(Previous));
+	Current.Orientation = Previous.Orientation;
+	Current.Fov = 89;
+	TestFalse(TEXT("Zoom"), Current.CanInterleave(Previous));
+	Current.Fov = Previous.Fov;
+	Current.bFlashOrFog = true;
+	TestFalse(TEXT("Flash or fog"), Current.CanInterleave(Previous));
+	Current.bFlashOrFog = false;
+	Previous.bFlashOrFog = true;
+	TestFalse(TEXT("First frame after flash or fog"), Current.CanInterleave(Previous));
+	Previous.bFlashOrFog = false;
+	Current.PositionTF.X = 11;
+	TestFalse(TEXT("Large translation"), Current.CanInterleave(Previous));
+
+	const FVector2f Jitter(0.25f, -0.125f);
+	for (int32 Width : { 1420, 1421 })
+	{
+		const FIntPoint Size(Width, 800);
+		const FTailfinCloudSampling Full(Size, Jitter, false, 1);
+		TestEqual(TEXT("Fallback width"), Full.TextureSize, Size);
+		TestEqual(TEXT("Fallback jitter"), Full.Subpixel, Jitter);
+		int32 Count = 0;
+		for (int32 Parity : { 0, 1 })
+		{
+			const FTailfinCloudSampling Packed(Size, Jitter, true, Parity);
+			Count += Packed.TextureSize.X;
+			TestEqual(TEXT("All rows"), Packed.TextureSize.Y, Size.Y);
+			TestEqual(TEXT("Vertical jitter"), Packed.Subpixel.Y, Jitter.Y);
+			for (int32 X : { 0, Packed.TextureSize.X - 1 })
+			{
+				const float U = (X + 0.5f + Packed.Subpixel.X) / Packed.Resolution.X;
+				const float Expected = (2 * X + Parity + 0.5f + Jitter.X) / Width;
+				TestTrue(TEXT("Packed sample matches full grid"), FMath::IsNearlyEqual(U, Expected));
+			}
+		}
+		TestEqual(TEXT("Every column once per pair"), Count, Width);
+	}
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FTailfinCloudHistoryTest, "Tailfin.Rendering.CloudHistory",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter | EAutomationTestFlags::NonNullRHI)
 

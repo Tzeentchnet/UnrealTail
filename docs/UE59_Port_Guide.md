@@ -6,7 +6,7 @@
 
 ## What the installed engines establish
 
-Compared `Engine/Build/Build.version` and source in `E:\EpicGames\UE_5.8` (5.8.4, CL 58902052) and `E:\EpicGames\UE_5.9` (5.9.0, CL 61469031). The baseline is the `plugin_audit` working tree, including the per-view changes described in the [plugin audit](Plugin_Audit.md). A checkout of `ac2091b` alone omits those changes.
+Compared `Engine/Build/Build.version` and source in `E:\EpicGames\UE_5.8` (5.8.4, CL 58902052) and `E:\EpicGames\UE_5.9` (5.9.0, CL 61469031). The baseline is `e29379f` on `plugin_audit`, including the per-view changes described in the [plugin audit](Plugin_Audit.md). A checkout of `ac2091b` alone omits those changes.
 
 The public cloud component already exists in 5.8.4. Its header differs only in the license comment. The useful 5.9 changes include corrected cloud viewport bounds for shared targets and a Custom HLSL `Preamble` for material helpers. Epic's [5.9 release notes](https://dev.epicgames.com/documentation/unreal-engine/unreal-engine-5-9-release-notes) call out split screen with `r.VolumetricRenderTarget=0` and one-shot cube captures. Include both in regression testing.
 
